@@ -46,12 +46,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.sealion.retrohub.data.controller.RetroButton
+import com.sealion.retrohub.data.controller.VirtualPadMode
 import com.sealion.retrohub.data.model.ConsoleTab
 import com.sealion.retrohub.data.model.RomGame
 import com.sealion.retrohub.data.scanner.RomScanner
 import com.sealion.retrohub.ui.components.AllInOneSetupDialog
 import com.sealion.retrohub.ui.components.ConsoleSideRail
 import com.sealion.retrohub.ui.components.ConsoleTopBar
+import com.sealion.retrohub.ui.components.ControllerSettingsDialog
 import com.sealion.retrohub.ui.components.GameCard
 import com.sealion.retrohub.ui.components.RefreshActionButton
 import com.sealion.retrohub.ui.components.RetroArchErrorDialog
@@ -76,6 +79,13 @@ fun RetroHubScreen(
     onLaunchGame: (RomGame) -> Unit,
     onOpenSetup: () -> Unit,
     onDismissSetup: () -> Unit,
+    onOpenControllerSettings: () -> Unit,
+    onDismissControllerSettings: () -> Unit,
+    onStartKeyCapture: (RetroButton) -> Unit,
+    onCancelKeyCapture: () -> Unit,
+    onKeyCaptured: (RetroButton, Int) -> Unit,
+    onSelectVirtualPadMode: (VirtualPadMode) -> Unit,
+    onResetControllerDefaults: () -> Unit,
     onInstallRetroArch: () -> Unit,
     onOpenRetroArch: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -150,11 +160,26 @@ fun RetroHubScreen(
     if (uiState.showSetupDialog) {
         AllInOneSetupDialog(
             uiState = uiState,
+            onOpenControllerSettings = onOpenControllerSettings,
             onInstallRetroArch = onInstallRetroArch,
             onOpenRetroArch = onOpenRetroArch,
             onCheckUpdates = onCheckUpdates,
             onInstallAppUpdate = onInstallAppUpdate,
             onDismiss = onDismissSetup,
+        )
+    }
+
+    if (uiState.showControllerDialog) {
+        ControllerSettingsDialog(
+            config = uiState.controllerConfig,
+            connectedGamepads = uiState.connectedGamepads,
+            capturingButton = uiState.capturingButton,
+            onStartCapture = onStartKeyCapture,
+            onCancelCapture = onCancelKeyCapture,
+            onKeyCaptured = onKeyCaptured,
+            onSelectVirtualPadMode = onSelectVirtualPadMode,
+            onResetDefaults = onResetControllerDefaults,
+            onDismiss = onDismissControllerSettings,
         )
     }
 

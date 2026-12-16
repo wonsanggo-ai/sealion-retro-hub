@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +64,7 @@ import com.sealion.retrohub.ui.theme.TextSecondary
 @Composable
 fun AllInOneSetupDialog(
     uiState: RetroHubUiState,
+    onOpenControllerSettings: () -> Unit,
     onInstallRetroArch: () -> Unit,
     onOpenRetroArch: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -177,10 +179,31 @@ fun AllInOneSetupDialog(
                     isReady = uiState.isRetroArchInstalled,
                 )
 
-                // 3. GitHub OTA Auto-Update
+                // 3. Controller & Virtual Pad Settings
+                SetupStatusCard(
+                    title = "3. 조이패드 키맵핑 · 가상패드 설정",
+                    subtitle = "가상패드 모드: ${uiState.controllerConfig.virtualPadMode.label} · " +
+                        if (uiState.connectedGamepads.isNotEmpty()) {
+                            "연결됨 (${uiState.connectedGamepads.first().name})"
+                        } else {
+                            "조이패드 미연결"
+                        },
+                    isReady = true,
+                ) {
+                    DialogActionButton(
+                        label = "조이패드 키맵핑 · 가상패드 설정 열기",
+                        icon = Icons.Rounded.Tune,
+                        accent = PrimaryCyan,
+                        onClick = onOpenControllerSettings,
+                        onBack = onDismiss,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                // 4. GitHub OTA Auto-Update
                 val update = uiState.availableUpdate
                 SetupStatusCard(
-                    title = "3. 앱 자동 업데이트 (GitHub Releases)",
+                    title = "4. 앱 자동 업데이트 (GitHub Releases)",
                     subtitle = when {
                         update != null -> "새 버전 ${update.versionTag} 출시!\n${update.releaseNotes}"
                         uiState.updateStatusMessage != null -> uiState.updateStatusMessage

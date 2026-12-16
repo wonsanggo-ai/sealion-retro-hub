@@ -1,6 +1,9 @@
 package com.sealion.retrohub.ui.state
 
 import com.sealion.retrohub.BuildConfig
+import com.sealion.retrohub.data.controller.ConnectedGamepadInfo
+import com.sealion.retrohub.data.controller.ControllerConfig
+import com.sealion.retrohub.data.controller.RetroButton
 import com.sealion.retrohub.data.model.ConsoleTab
 import com.sealion.retrohub.data.model.RomGame
 import com.sealion.retrohub.data.updater.ReleaseInfo
@@ -29,6 +32,10 @@ data class RetroHubUiState(
     val updateStatusMessage: String? = null,
     val downloadTask: DownloadTaskState? = null,
     val showSetupDialog: Boolean = false,
+    val showControllerDialog: Boolean = false,
+    val controllerConfig: ControllerConfig = ControllerConfig(),
+    val connectedGamepads: List<ConnectedGamepadInfo> = emptyList(),
+    val capturingButton: RetroButton? = null,
     val errorDialog: ErrorDialogState? = null,
 ) {
     val filteredGames: List<RomGame>

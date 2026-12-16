@@ -4,6 +4,10 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sealion.retrohub.GamePlayActivity
+import com.sealion.retrohub.data.controller.ControllerSettingsRepository
+import com.sealion.retrohub.data.controller.GamepadDetector
+import com.sealion.retrohub.data.controller.RetroButton
+import com.sealion.retrohub.data.controller.VirtualPadMode
 import com.sealion.retrohub.data.launcher.LaunchResult
 import com.sealion.retrohub.data.launcher.RetroArchLauncher
 import com.sealion.retrohub.data.model.ConsoleTab
@@ -32,6 +36,7 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
     private val launcher = RetroArchLauncher(application)
     private val releaseUpdater = GitHubReleaseUpdater()
     private val apkInstaller = ApkDownloadInstaller(application)
+    private val controllerRepo = ControllerSettingsRepository(application)
 
     private val _uiState = MutableStateFlow(RetroHubUiState())
     val uiState: StateFlow<RetroHubUiState> = _uiState.asStateFlow()
@@ -53,6 +58,8 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 hasStoragePermission = granted,
                 isRetroArchInstalled = embeddedCoresReady,
+                controllerConfig = controllerRepo.loadConfig(),
+                connectedGamepads = GamepadDetector.getConnectedGamepads(app),
             )
         }
 
@@ -83,6 +90,46 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
 
     fun dismissSetupDialog() {
         _uiState.update { it.copy(showSetupDialog = false) }
+    }
+
+    fun openControllerDialog() {
+        val app = getApplication<Application>()
+        _uiState.update {
+            it.copy(
+                showSetupDialog = false,
+                showControllerDialog = true,
+                capturingButton = null,
+                controllerConfig = controllerRepo.loadConfig(),
+                connectedGamepads = GamepadDetector.getConnectedGamepads(app),
+            )
+        }
+    }
+
+    fun dismissControllerDialog() {
+        _uiState.update { it.copy(showControllerDialog = false, capturingButton = null) }
+    }
+
+    fun startKeyCapture(button: RetroButton) {
+        _uiState.update { it.copy(capturingButton = button) }
+    }
+
+    fun cancelKeyCapture() {
+        _uiState.update { it.copy(capturingButton = null) }
+    }
+
+    fun saveKeyMapping(button: RetroButton, physicalKeyCode: Int) {
+        val updated = controllerRepo.saveKeyMapping(button, physicalKeyCode)
+        _uiState.update { it.copy(controllerConfig = updated, capturingButton = null) }
+    }
+
+    fun selectVirtualPadMode(mode: VirtualPadMode) {
+        val updated = controllerRepo.saveVirtualPadMode(mode)
+        _uiState.update { it.copy(controllerConfig = updated) }
+    }
+
+    fun resetControllerDefaults() {
+        val updated = controllerRepo.resetDefaults()
+        _uiState.update { it.copy(controllerConfig = updated, capturingButton = null) }
     }
 
     fun refreshRoms(extractBundledFirst: Boolean = false) {

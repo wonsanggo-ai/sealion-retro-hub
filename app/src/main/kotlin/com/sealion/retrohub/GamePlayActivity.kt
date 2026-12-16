@@ -3,6 +3,7 @@ package com.sealion.retrohub
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.hardware.input.InputManager
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -32,11 +33,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -56,10 +57,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.sealion.retrohub.data.controller.ConnectedGamepadInfo
+import com.sealion.retrohub.data.controller.ControllerConfig
+import com.sealion.retrohub.data.controller.ControllerSettingsRepository
+import com.sealion.retrohub.data.controller.GamepadDetector
+import com.sealion.retrohub.data.controller.RetroButton
+import com.sealion.retrohub.data.controller.VirtualPadMode
 import com.sealion.retrohub.data.model.ConsoleType
 import com.sealion.retrohub.data.model.RomGame
 import com.sealion.retrohub.data.scanner.BundledRomExtractor
 import com.sealion.retrohub.data.scanner.RomScanner
+import com.sealion.retrohub.ui.components.ControllerSettingsDialog
 import com.sealion.retrohub.ui.theme.BackgroundDark
 import com.sealion.retrohub.ui.theme.PrimaryCyan
 import com.sealion.retrohub.ui.theme.SealionRetroHubTheme
@@ -76,6 +84,21 @@ class GamePlayActivity : ComponentActivity() {
     private var retroView: GLRetroView? = null
     private var quickSaveBytes: ByteArray? = null
 
+    private lateinit var controllerRepo: ControllerSettingsRepository
+    private var inputManager: InputManager? = null
+
+    private var controllerConfig by mutableStateOf(ControllerConfig())
+    private var connectedGamepads by mutableStateOf<List<ConnectedGamepadInfo>>(emptyList())
+    private var manualHideOverride by mutableStateOf<Boolean?>(null)
+    private var showControllerDialog by mutableStateOf(false)
+    private var capturingButton by mutableStateOf<RetroButton?>(null)
+
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = refreshConnectedGamepads()
+        override fun onInputDeviceRemoved(deviceId: Int) = refreshConnectedGamepads()
+        override fun onInputDeviceChanged(deviceId: Int) = refreshConnectedGamepads()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -83,6 +106,12 @@ class GamePlayActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
         )
+
+        controllerRepo = ControllerSettingsRepository(this)
+        controllerConfig = controllerRepo.loadConfig()
+        inputManager = getSystemService(Context.INPUT_SERVICE) as? InputManager
+        refreshConnectedGamepads()
+        inputManager?.registerInputDeviceListener(inputDeviceListener, null)
 
         val romPath = intent.getStringExtra(EXTRA_ROM_PATH).orEmpty()
         val gameTitle = intent.getStringExtra(EXTRA_GAME_TITLE).orEmpty()
@@ -120,7 +149,12 @@ class GamePlayActivity : ComponentActivity() {
 
         setContent {
             SealionRetroHubTheme {
-                var showTouchPad by remember { mutableStateOf(true) }
+                val defaultShowPad = when (controllerConfig.virtualPadMode) {
+                    VirtualPadMode.AUTO -> connectedGamepads.isEmpty()
+                    VirtualPadMode.ALWAYS_OFF -> false
+                    VirtualPadMode.ALWAYS_ON -> true
+                }
+                val showTouchPad = manualHideOverride ?: defaultShowPad
 
                 Box(
                     modifier = Modifier
@@ -183,7 +217,12 @@ class GamePlayActivity : ComponentActivity() {
                             HudActionChip(
                                 icon = Icons.Rounded.Gamepad,
                                 label = if (showTouchPad) "패드 숨김" else "패드 표시",
-                                onClick = { showTouchPad = !showTouchPad },
+                                onClick = { manualHideOverride = !showTouchPad },
+                            )
+                            HudActionChip(
+                                icon = Icons.Rounded.Tune,
+                                label = "키맵핑",
+                                onClick = { showControllerDialog = true },
                             )
                             HudActionChip(
                                 icon = Icons.Rounded.Close,
@@ -194,7 +233,7 @@ class GamePlayActivity : ComponentActivity() {
                         }
                     }
 
-                    // Semi-transparent virtual touch controller for phone & touch-only play
+                    // Semi-transparent virtual touch controller
                     if (showTouchPad) {
                         TouchControllerOverlay(
                             onKey = { action, keyCode ->
@@ -206,9 +245,45 @@ class GamePlayActivity : ComponentActivity() {
                                 .padding(horizontal = 18.dp, vertical = 18.dp),
                         )
                     }
+
+                    if (showControllerDialog) {
+                        ControllerSettingsDialog(
+                            config = controllerConfig,
+                            connectedGamepads = connectedGamepads,
+                            capturingButton = capturingButton,
+                            onStartCapture = { button -> capturingButton = button },
+                            onCancelCapture = { capturingButton = null },
+                            onKeyCaptured = { button, physicalKeyCode ->
+                                controllerConfig = controllerRepo.saveKeyMapping(button, physicalKeyCode)
+                                capturingButton = null
+                            },
+                            onSelectVirtualPadMode = { mode ->
+                                controllerConfig = controllerRepo.saveVirtualPadMode(mode)
+                                manualHideOverride = null
+                            },
+                            onResetDefaults = {
+                                controllerConfig = controllerRepo.resetDefaults()
+                                manualHideOverride = null
+                                capturingButton = null
+                            },
+                            onDismiss = {
+                                capturingButton = null
+                                showControllerDialog = false
+                            },
+                        )
+                    }
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        inputManager?.unregisterInputDeviceListener(inputDeviceListener)
+        super.onDestroy()
+    }
+
+    private fun refreshConnectedGamepads() {
+        connectedGamepads = GamepadDetector.getConnectedGamepads(this)
     }
 
     private fun performQuickSave() {
@@ -239,17 +314,45 @@ class GamePlayActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
+
+        // When capturing a key inside ControllerSettingsDialog, bind it directly
+        val targetCapture = capturingButton
+        if (showControllerDialog && targetCapture != null) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (code == KeyEvent.KEYCODE_BACK) {
+                    capturingButton = null
+                } else if (code != KeyEvent.KEYCODE_UNKNOWN) {
+                    controllerConfig = controllerRepo.saveKeyMapping(targetCapture, code)
+                    capturingButton = null
+                }
+            }
+            return true
+        }
+
+        if (showControllerDialog) {
+            return super.dispatchKeyEvent(event)
+        }
+
         if (code == KeyEvent.KEYCODE_BACK) {
             return super.dispatchKeyEvent(event)
         }
-        if (code in GAMEPAD_KEYCODES) {
+
+        val mappedRetroCode = controllerConfig.resolveRetroKeyCode(code)
+        if (mappedRetroCode != null) {
+            retroView?.sendKeyEvent(event.action, mappedRetroCode, 0)
+            return true
+        }
+
+        if (code in FALLBACK_GAMEPAD_KEYCODES) {
             retroView?.sendKeyEvent(event.action, code, 0)
             return true
         }
+
         return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (showControllerDialog) return super.dispatchGenericMotionEvent(event)
         val rv = retroView ?: return super.dispatchGenericMotionEvent(event)
         rv.sendMotionEvent(
             GLRetroView.MOTION_SOURCE_DPAD,
@@ -277,21 +380,9 @@ class GamePlayActivity : ComponentActivity() {
         private const val EXTRA_GAME_TITLE = "extra_game_title"
         private const val EXTRA_CONSOLE_NAME = "extra_console_name"
 
-        private val GAMEPAD_KEYCODES = setOf(
-            KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_DPAD_DOWN,
-            KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT,
-            KeyEvent.KEYCODE_BUTTON_A,
-            KeyEvent.KEYCODE_BUTTON_B,
-            KeyEvent.KEYCODE_BUTTON_X,
-            KeyEvent.KEYCODE_BUTTON_Y,
-            KeyEvent.KEYCODE_BUTTON_L1,
-            KeyEvent.KEYCODE_BUTTON_R1,
+        private val FALLBACK_GAMEPAD_KEYCODES = setOf(
             KeyEvent.KEYCODE_BUTTON_L2,
             KeyEvent.KEYCODE_BUTTON_R2,
-            KeyEvent.KEYCODE_BUTTON_START,
-            KeyEvent.KEYCODE_BUTTON_SELECT,
             KeyEvent.KEYCODE_BUTTON_THUMBL,
             KeyEvent.KEYCODE_BUTTON_THUMBR,
         )
