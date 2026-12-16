@@ -1,0 +1,44 @@
+package com.sealion.retrohub.ui.state
+
+import com.sealion.retrohub.BuildConfig
+import com.sealion.retrohub.data.model.ConsoleTab
+import com.sealion.retrohub.data.model.RomGame
+import com.sealion.retrohub.data.updater.ReleaseInfo
+
+data class ErrorDialogState(
+    val title: String,
+    val message: String,
+    val detail: String? = null,
+    val showInstallRetroArchAction: Boolean = false,
+)
+
+data class DownloadTaskState(
+    val label: String,
+    val progress: Float,
+)
+
+data class RetroHubUiState(
+    val hasStoragePermission: Boolean = false,
+    val isRetroArchInstalled: Boolean = false,
+    val currentVersion: String = BuildConfig.VERSION_NAME,
+    val selectedTab: ConsoleTab = ConsoleTab.ALL,
+    val allGames: List<RomGame> = emptyList(),
+    val isLoading: Boolean = false,
+    val isCheckingUpdate: Boolean = false,
+    val availableUpdate: ReleaseInfo? = null,
+    val updateStatusMessage: String? = null,
+    val downloadTask: DownloadTaskState? = null,
+    val showSetupDialog: Boolean = false,
+    val errorDialog: ErrorDialogState? = null,
+) {
+    val filteredGames: List<RomGame>
+        get() {
+            val targetConsole = selectedTab.consoleType ?: return allGames
+            return allGames.filter { it.consoleType == targetConsole }
+        }
+
+    fun countForTab(tab: ConsoleTab): Int {
+        val targetConsole = tab.consoleType ?: return allGames.size
+        return allGames.count { it.consoleType == targetConsole }
+    }
+}
