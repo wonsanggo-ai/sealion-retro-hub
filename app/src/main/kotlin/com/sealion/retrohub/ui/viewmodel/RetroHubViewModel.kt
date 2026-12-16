@@ -3,6 +3,7 @@ package com.sealion.retrohub.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.sealion.retrohub.GamePlayActivity
 import com.sealion.retrohub.data.launcher.LaunchResult
 import com.sealion.retrohub.data.launcher.RetroArchLauncher
 import com.sealion.retrohub.data.model.ConsoleTab
@@ -45,13 +46,13 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
     fun syncEnvironmentAndLoad() {
         val app = getApplication<Application>()
         val granted = StoragePermissionHelper.hasStorageAccess(app)
-        val retroArchInstalled = RetroArchSetupHelper.isInstalled(app)
+        val embeddedCoresReady = hasAllEmbeddedCores(app)
         val previouslyGranted = _uiState.value.hasStoragePermission
 
         _uiState.update {
             it.copy(
                 hasStoragePermission = granted,
-                isRetroArchInstalled = retroArchInstalled,
+                isRetroArchInstalled = embeddedCoresReady,
             )
         }
 
@@ -71,11 +72,11 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openSetupDialog() {
-        val retroArchInstalled = RetroArchSetupHelper.isInstalled(getApplication())
+        val embeddedCoresReady = hasAllEmbeddedCores(getApplication())
         _uiState.update {
             it.copy(
                 showSetupDialog = true,
-                isRetroArchInstalled = retroArchInstalled,
+                isRetroArchInstalled = embeddedCoresReady,
             )
         }
     }
@@ -94,11 +95,11 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
                     extractor.ensureDirectoriesAndExtractBundledRoms()
                 }
                 val games = scanner.scanAllRoms()
-                val retroArchInstalled = RetroArchSetupHelper.isInstalled(getApplication())
+                val embeddedCoresReady = hasAllEmbeddedCores(getApplication())
                 _uiState.update {
                     it.copy(
                         allGames = games,
-                        isRetroArchInstalled = retroArchInstalled,
+                        isRetroArchInstalled = embeddedCoresReady,
                         isLoading = false,
                     )
                 }
@@ -253,16 +254,49 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun launchGame(game: RomGame) {
+        val app = getApplication<Application>()
+        val romFile = java.io.File(game.romPath)
+        if (!romFile.exists()) {
+            _uiState.update {
+                it.copy(
+                    errorDialog = ErrorDialogState(
+                        title = "롬 파일을 찾을 수 없습니다",
+                        message = "선택한 롬 파일이 이동되었거나 삭제되었습니다. 새로고침을 눌러 목록을 갱신해 주세요.",
+                        detail = game.romPath,
+                    )
+                )
+            }
+            return
+        }
+
+        val embeddedCore = java.io.File(app.applicationInfo.nativeLibraryDir, "lib${game.consoleType.coreFileName}")
+        if (embeddedCore.exists()) {
+            runCatching {
+                app.startActivity(GamePlayActivity.createIntent(app, game))
+            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(
+                        errorDialog = ErrorDialogState(
+                            title = "내장 에뮬레이터 실행 오류",
+                            message = e.localizedMessage ?: "게임을 실행하는 중 오류가 발생했습니다.",
+                            detail = "코어: ${embeddedCore.name}",
+                        )
+                    )
+                }
+            }
+            return
+        }
+
+        // Fallback to external RetroArch if embedded core is not present
         when (val result = launcher.launch(game)) {
             LaunchResult.Success -> Unit
             is LaunchResult.RetroArchNotInstalled -> {
                 _uiState.update {
                     it.copy(
-                        isRetroArchInstalled = false,
                         errorDialog = ErrorDialogState(
-                            title = "RetroArch 64비트가 설치되어 있지 않습니다",
-                            message = "아래 [RetroArch 자동 설치] 버튼을 누르면 공식 64비트 APK를 바로 내려받아 설치할 수 있습니다.",
-                            detail = "필요 패키지: ${result.packageName}\n필요 코어: ${game.consoleType.coreFileName}",
+                            title = "에뮬레이터 코어를 찾을 수 없습니다",
+                            message = "내장 코어가 없으며 RetroArch 64비트도 설치되어 있지 않습니다.",
+                            detail = "필요 코어: ${game.consoleType.coreFileName}",
                             showInstallRetroArchAction = true,
                         )
                     )
@@ -274,7 +308,7 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         errorDialog = ErrorDialogState(
                             title = "롬 파일을 찾을 수 없습니다",
-                            message = "선택한 롬 파일이 이동되었거나 삭제되었습니다. 새로고침을 눌러 목록을 갱신해 주세요.",
+                            message = "선택한 롬 파일이 이동되었거나 삭제되었습니다.",
                             detail = result.romPath,
                         )
                     )
@@ -287,11 +321,17 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
                         errorDialog = ErrorDialogState(
                             title = "게임 실행 실패",
                             message = result.message,
-                            detail = "코어 경로: ${game.consoleType.libretroCorePath}",
                         )
                     )
                 }
             }
+        }
+    }
+
+    private fun hasAllEmbeddedCores(app: Application): Boolean {
+        val nativeDir = app.applicationInfo.nativeLibraryDir ?: return false
+        return com.sealion.retrohub.data.model.ConsoleType.entries.all { console ->
+            java.io.File(nativeDir, "lib${console.coreFileName}").exists()
         }
     }
 

@@ -14,7 +14,8 @@
 *.aab
 *.dex
 
-# Exclude commercial ROM archives from public Git repository
+# Exclude commercial ROM archives and large prebuilt native cores from public Git repository
 *.zip
 !gradle/wrapper/*.zip
 app/src/main/assets/Roms/
+app/src/main/jniLibs/

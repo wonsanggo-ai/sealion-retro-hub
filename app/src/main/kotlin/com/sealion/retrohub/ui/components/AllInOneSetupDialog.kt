@@ -166,37 +166,16 @@ fun AllInOneSetupDialog(
                     isReady = uiState.hasStoragePermission,
                 )
 
-                // 2. RetroArch 64-bit setup
+                // 2. Built-in Libretro 64-bit cores status
                 SetupStatusCard(
-                    title = "2. RetroArch 64비트 에뮬레이터",
+                    title = "2. 내장 5개 기종 에뮬레이터 코어 (RetroArch 불필요)",
                     subtitle = if (uiState.isRetroArchInstalled) {
-                        "설치됨 · 코어가 없다면 RetroArch → 온라인 업데이터 → 코어 다운로더에서 내려받으세요."
+                        "FBNeo(오락실) · Nestopia(FC) · Snes9x(SFC) · mGBA(GBA) · PCSX ReARMed(PS1) 및 Neo Geo BIOS 탑재 완료!"
                     } else {
-                        "미설치 · 아래 버튼으로 공식 64비트 APK를 자동 다운로드하고 바로 설치할 수 있습니다."
+                        "일부 내장 코어가 누락되었습니다. GitHub에서 최신 올인원 APK를 업데이트해 주세요."
                     },
                     isReady = uiState.isRetroArchInstalled,
-                ) {
-                    if (!uiState.isRetroArchInstalled) {
-                        DialogActionButton(
-                            label = "RetroArch 원클릭 자동 설치",
-                            icon = Icons.Rounded.CloudDownload,
-                            accent = PrimaryCyan,
-                            enabled = uiState.downloadTask == null,
-                            onClick = onInstallRetroArch,
-                            onBack = onDismiss,
-                            modifier = Modifier.focusRequester(firstActionFocus),
-                        )
-                    } else {
-                        DialogActionButton(
-                            label = "RetroArch 열기 (코어 관리)",
-                            icon = Icons.Rounded.OpenInNew,
-                            accent = SuccessMint,
-                            onClick = onOpenRetroArch,
-                            onBack = onDismiss,
-                            modifier = Modifier.focusRequester(firstActionFocus),
-                        )
-                    }
-                }
+                )
 
                 // 3. GitHub OTA Auto-Update
                 val update = uiState.availableUpdate
@@ -231,7 +210,9 @@ fun AllInOneSetupDialog(
                             enabled = !uiState.isCheckingUpdate && uiState.downloadTask == null,
                             onClick = onCheckUpdates,
                             onBack = onDismiss,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(firstActionFocus),
                         )
                     }
                 }

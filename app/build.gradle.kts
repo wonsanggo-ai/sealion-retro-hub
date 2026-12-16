@@ -11,8 +11,8 @@ android {
         applicationId = "com.sealion.retrohub"
         minSdk = 29
         targetSdk = 33
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -49,6 +49,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -79,6 +82,9 @@ dependencies {
 
     // Boxart image loading (No GMS)
     implementation(libs.coil.compose)
+
+    // Built-in Libretro emulator engine (All-in-One, Zero RetroArch dependency)
+    implementation(libs.libretrodroid)
 
     // Unit tests
     testImplementation(libs.junit)
