@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +69,7 @@ fun ConsoleSideRail(
     firstTabFocusRequester: FocusRequester,
     onSelectTab: (ConsoleTab) -> Unit,
     onRefresh: () -> Unit,
+    onOpenWifiUpload: () -> Unit,
     onOpenSetup: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -113,6 +115,13 @@ fun ConsoleSideRail(
             HorizontalDivider(color = SurfaceBorder)
             Spacer(modifier = Modifier.height(14.dp))
 
+            WifiUploadActionButton(
+                onClick = onOpenWifiUpload,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             RefreshActionButton(
                 isLoading = isLoading,
                 onClick = onRefresh,
@@ -139,6 +148,7 @@ fun ConsoleTopBar(
     firstTabFocusRequester: FocusRequester,
     onSelectTab: (ConsoleTab) -> Unit,
     onRefresh: () -> Unit,
+    onOpenWifiUpload: () -> Unit,
     onOpenSetup: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -159,7 +169,10 @@ fun ConsoleTopBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BrandHeader()
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WifiUploadActionButton(
+                        onClick = onOpenWifiUpload,
+                    )
                     SetupActionButton(
                         hasAlert = hasSetupAlert,
                         onClick = onOpenSetup,
@@ -450,6 +463,51 @@ fun SetupActionButton(
                 text = if (hasAlert) "설정 · 업데이트!" else "설정 · 업데이트",
                 style = MaterialTheme.typography.labelLarge,
                 color = TextPrimary,
+            )
+        }
+    }
+}
+
+@Composable
+fun WifiUploadActionButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(targetValue = if (isFocused) 1.04f else 1f, label = "wifiScale")
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) FocusCyan else PrimaryCyan,
+        label = "wifiBorder",
+    )
+
+    Surface(
+        color = if (isFocused) FocusCyan else FocusCyanSoft,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(if (isFocused) 3.dp else 1.5.dp, borderColor),
+        modifier = modifier
+            .scale(scale)
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .gamepadClickableKeys(onConfirm = onClick)
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Wifi,
+                contentDescription = "Wi-Fi 롬 추가",
+                tint = if (isFocused) BackgroundDark else PrimaryCyan,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Wi-Fi 롬 추가",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (isFocused) BackgroundDark else TextPrimary,
             )
         }
     }

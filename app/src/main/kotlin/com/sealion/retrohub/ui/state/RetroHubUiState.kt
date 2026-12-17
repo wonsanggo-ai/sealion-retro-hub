@@ -21,8 +21,8 @@ data class DownloadTaskState(
 )
 
 data class RetroHubUiState(
-    val hasStoragePermission: Boolean = false,
-    val isRetroArchInstalled: Boolean = false,
+    val hasStoragePermission: Boolean = true,
+    val isRetroArchInstalled: Boolean = true,
     val currentVersion: String = BuildConfig.VERSION_NAME,
     val selectedTab: ConsoleTab = ConsoleTab.ALL,
     val allGames: List<RomGame> = emptyList(),
@@ -32,6 +32,10 @@ data class RetroHubUiState(
     val updateStatusMessage: String? = null,
     val downloadTask: DownloadTaskState? = null,
     val showSetupDialog: Boolean = false,
+    val showWifiUploadDialog: Boolean = false,
+    val wifiServerUrls: List<String> = emptyList(),
+    val wifiServerError: String? = null,
+    val wifiUploadLogs: List<String> = emptyList(),
     val showControllerDialog: Boolean = false,
     val controllerConfig: ControllerConfig = ControllerConfig(),
     val connectedGamepads: List<ConnectedGamepadInfo> = emptyList(),

@@ -1,39 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Network for GitHub OTA updates & RetroArch APK download (No GMS) -->
+    <!-- Network for Wi-Fi ROM Uploader & GitHub OTA updates (Zero GMS, Zero Storage Permissions) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
-    <!-- Trigger Android package installer for OTA updates & RetroArch -->
+    <!-- Trigger Android package installer for OTA updates -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-
-    <!-- Android 11+ (API 30+) all-files access for /storage/emulated/0/Roms/ -->
-    <uses-permission
-        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
-    <!-- Android 10 (API 29) fallback storage access -->
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="29" />
-
-    <!-- Android 11+ package visibility for RetroArch 64-bit -->
-    <queries>
-        <package android:name="com.retroarch.aarch64" />
-    </queries>
 
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.SealionRetroHub">
+        android:theme="@style/Theme.SealionRetroHub"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"

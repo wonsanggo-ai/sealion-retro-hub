@@ -7,29 +7,22 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Ensures /storage/emulated/0/Roms/<CONSOLE>/media, BIOS, and SAVES folders exist
- * and extracts any ROM/BIOS files bundled in APK assets/Roms/ on first run.
+ * Ensures app-internal Roms/<CONSOLE>/media, BIOS, and SAVES folders exist
+ * and extracts bundled ROM/BIOS assets with zero storage permissions required.
  */
 class BundledRomExtractor(
     private val context: Context,
-    private val romsRootDir: File = File(RomScanner.DEFAULT_ROMS_ROOT),
 ) {
     suspend fun ensureDirectoriesAndExtractBundledRoms(): Int = withContext(Dispatchers.IO) {
         var extractedCount = 0
 
-        if (!romsRootDir.exists()) {
-            romsRootDir.mkdirs()
-        }
+        val biosDir = RomStoragePaths.biosDir(context)
+        RomStoragePaths.savesDir(context)
+        extractedCount += extractAssetFolder("Roms/${RomStoragePaths.BIOS_DIR_NAME}", biosDir)
 
-        // Ensure BIOS & SAVES directories
-        val biosDir = File(romsRootDir, BIOS_DIR_NAME).apply { mkdirs() }
-        File(romsRootDir, SAVES_DIR_NAME).mkdirs()
-        extractedCount += extractAssetFolder("Roms/$BIOS_DIR_NAME", biosDir)
-
-        // Ensure Console & media directories + extract bundled ROMs
         ConsoleType.entries.forEach { console ->
-            val consoleDir = File(romsRootDir, console.folderName).apply { mkdirs() }
-            File(consoleDir, RomScanner.MEDIA_DIR_NAME).mkdirs()
+            val consoleDir = RomStoragePaths.consoleDir(context, console)
+            RomStoragePaths.mediaDir(context, console)
             extractedCount += extractAssetFolder("Roms/${console.folderName}", consoleDir)
         }
 
@@ -59,7 +52,7 @@ class BundledRomExtractor(
     }
 
     companion object {
-        const val BIOS_DIR_NAME = "BIOS"
-        const val SAVES_DIR_NAME = "SAVES"
+        const val BIOS_DIR_NAME = RomStoragePaths.BIOS_DIR_NAME
+        const val SAVES_DIR_NAME = RomStoragePaths.SAVES_DIR_NAME
     }
 }

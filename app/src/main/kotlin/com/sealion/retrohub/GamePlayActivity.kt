@@ -65,8 +65,7 @@ import com.sealion.retrohub.data.controller.RetroButton
 import com.sealion.retrohub.data.controller.VirtualPadMode
 import com.sealion.retrohub.data.model.ConsoleType
 import com.sealion.retrohub.data.model.RomGame
-import com.sealion.retrohub.data.scanner.BundledRomExtractor
-import com.sealion.retrohub.data.scanner.RomScanner
+import com.sealion.retrohub.data.scanner.RomStoragePaths
 import com.sealion.retrohub.ui.components.ControllerSettingsDialog
 import com.sealion.retrohub.ui.theme.BackgroundDark
 import com.sealion.retrohub.ui.theme.PrimaryCyan
@@ -131,8 +130,8 @@ class GamePlayActivity : ComponentActivity() {
             return
         }
 
-        val biosDir = File(RomScanner.DEFAULT_ROMS_ROOT, BundledRomExtractor.BIOS_DIR_NAME).apply { mkdirs() }
-        val savesDir = File(RomScanner.DEFAULT_ROMS_ROOT, BundledRomExtractor.SAVES_DIR_NAME).apply { mkdirs() }
+        val biosDir = RomStoragePaths.biosDir(this)
+        val savesDir = RomStoragePaths.savesDir(this)
 
         val data = GLRetroViewData(this).apply {
             coreFilePath = coreFile.absolutePath

@@ -12,9 +12,9 @@ import com.sealion.retrohub.data.launcher.LaunchResult
 import com.sealion.retrohub.data.launcher.RetroArchLauncher
 import com.sealion.retrohub.data.model.ConsoleTab
 import com.sealion.retrohub.data.model.RomGame
-import com.sealion.retrohub.data.permission.StoragePermissionHelper
 import com.sealion.retrohub.data.scanner.BundledRomExtractor
 import com.sealion.retrohub.data.scanner.RomScanner
+import com.sealion.retrohub.data.server.WifiRomUploadServer
 import com.sealion.retrohub.data.updater.ApkDownloadInstaller
 import com.sealion.retrohub.data.updater.ApkInstallResult
 import com.sealion.retrohub.data.updater.GitHubReleaseUpdater
@@ -32,11 +32,17 @@ import kotlinx.coroutines.launch
 class RetroHubViewModel(application: Application) : AndroidViewModel(application) {
 
     private val extractor = BundledRomExtractor(application)
-    private val scanner = RomScanner()
+    private val scanner = RomScanner(application)
     private val launcher = RetroArchLauncher(application)
     private val releaseUpdater = GitHubReleaseUpdater()
     private val apkInstaller = ApkDownloadInstaller(application)
     private val controllerRepo = ControllerSettingsRepository(application)
+    private val wifiUploadServer = WifiRomUploadServer(application) { uploadedLabel ->
+        _uiState.update { state ->
+            state.copy(wifiUploadLogs = listOf(uploadedLabel) + state.wifiUploadLogs)
+        }
+        refreshRoms(extractBundledFirst = false)
+    }
 
     private val _uiState = MutableStateFlow(RetroHubUiState())
     val uiState: StateFlow<RetroHubUiState> = _uiState.asStateFlow()
@@ -50,20 +56,18 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
 
     fun syncEnvironmentAndLoad() {
         val app = getApplication<Application>()
-        val granted = StoragePermissionHelper.hasStorageAccess(app)
         val embeddedCoresReady = hasAllEmbeddedCores(app)
-        val previouslyGranted = _uiState.value.hasStoragePermission
 
         _uiState.update {
             it.copy(
-                hasStoragePermission = granted,
+                hasStoragePermission = true,
                 isRetroArchInstalled = embeddedCoresReady,
                 controllerConfig = controllerRepo.loadConfig(),
                 connectedGamepads = GamepadDetector.getConnectedGamepads(app),
             )
         }
 
-        if (granted && (!previouslyGranted || !hasInitializedOnce)) {
+        if (!hasInitializedOnce) {
             hasInitializedOnce = true
             refreshRoms(extractBundledFirst = true)
         }
@@ -90,6 +94,35 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
 
     fun dismissSetupDialog() {
         _uiState.update { it.copy(showSetupDialog = false) }
+    }
+
+    fun openWifiUploadDialog() {
+        val startResult = wifiUploadServer.start()
+        _uiState.update {
+            it.copy(
+                showSetupDialog = false,
+                showWifiUploadDialog = true,
+                wifiServerUrls = startResult.getOrNull()?.urls.orEmpty(),
+                wifiServerError = startResult.exceptionOrNull()?.localizedMessage,
+            )
+        }
+    }
+
+    fun dismissWifiUploadDialog() {
+        wifiUploadServer.stop()
+        _uiState.update {
+            it.copy(
+                showWifiUploadDialog = false,
+                wifiServerUrls = emptyList(),
+                wifiServerError = null,
+            )
+        }
+        refreshRoms(extractBundledFirst = false)
+    }
+
+    override fun onCleared() {
+        wifiUploadServer.stop()
+        super.onCleared()
     }
 
     fun openControllerDialog() {
@@ -133,8 +166,6 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshRoms(extractBundledFirst: Boolean = false) {
-        if (!_uiState.value.hasStoragePermission) return
-
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             try {

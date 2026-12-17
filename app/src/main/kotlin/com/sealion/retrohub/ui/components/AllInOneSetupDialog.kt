@@ -161,11 +161,11 @@ fun AllInOneSetupDialog(
                     }
                 }
 
-                // 1. Storage & Bundled ROMs status
+                // 1. Storage & Bundled ROMs status (Zero-Permission Internal Storage)
                 SetupStatusCard(
-                    title = "1. 저장소 및 기본 롬 구성",
-                    subtitle = "/storage/emulated/0/Roms/ 폴더 준비 완료 (${uiState.allGames.size}개 게임 인식)",
-                    isReady = uiState.hasStoragePermission,
+                    title = "1. 앱 내부 저장소 및 기본 롬 구성 (권한 불필요)",
+                    subtitle = "저장소 권한 없이 즉시 실행 · 현재 ${uiState.allGames.size}개 게임 인식됨 (새 롬은 'Wi-Fi 롬 추가'로 무선 전송)",
+                    isReady = true,
                 )
 
                 // 2. Built-in Libretro 64-bit cores status

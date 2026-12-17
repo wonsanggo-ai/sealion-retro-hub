@@ -58,6 +58,7 @@ import com.sealion.retrohub.ui.components.ControllerSettingsDialog
 import com.sealion.retrohub.ui.components.GameCard
 import com.sealion.retrohub.ui.components.RefreshActionButton
 import com.sealion.retrohub.ui.components.RetroArchErrorDialog
+import com.sealion.retrohub.ui.components.WifiUploadDialog
 import com.sealion.retrohub.ui.components.gamepadClickableKeys
 import com.sealion.retrohub.ui.state.RetroHubUiState
 import com.sealion.retrohub.ui.theme.BackgroundDark
@@ -79,6 +80,8 @@ fun RetroHubScreen(
     onLaunchGame: (RomGame) -> Unit,
     onOpenSetup: () -> Unit,
     onDismissSetup: () -> Unit,
+    onOpenWifiUpload: () -> Unit,
+    onDismissWifiUpload: () -> Unit,
     onOpenControllerSettings: () -> Unit,
     onDismissControllerSettings: () -> Unit,
     onStartKeyCapture: (RetroButton) -> Unit,
@@ -114,6 +117,7 @@ fun RetroHubScreen(
                     firstTabFocusRequester = firstTabFocusRequester,
                     onSelectTab = onSelectTab,
                     onRefresh = onRefresh,
+                    onOpenWifiUpload = onOpenWifiUpload,
                     onOpenSetup = onOpenSetup,
                 )
 
@@ -139,6 +143,7 @@ fun RetroHubScreen(
                     firstTabFocusRequester = firstTabFocusRequester,
                     onSelectTab = onSelectTab,
                     onRefresh = onRefresh,
+                    onOpenWifiUpload = onOpenWifiUpload,
                     onOpenSetup = onOpenSetup,
                 )
 
@@ -166,6 +171,15 @@ fun RetroHubScreen(
             onCheckUpdates = onCheckUpdates,
             onInstallAppUpdate = onInstallAppUpdate,
             onDismiss = onDismissSetup,
+        )
+    }
+
+    if (uiState.showWifiUploadDialog) {
+        WifiUploadDialog(
+            serverUrls = uiState.wifiServerUrls,
+            serverError = uiState.wifiServerError,
+            uploadedLogs = uiState.wifiUploadLogs,
+            onDismiss = onDismissWifiUpload,
         )
     }
 
@@ -412,7 +426,7 @@ private fun EmptyRomsState(
                     color = TextPrimary,
                 )
                 Text(
-                    text = "아래 경로에 롬 파일을 넣고 새로고침을 눌러주세요.\n표지 이미지는 각 기종 폴더의 media/ 안에 동일한 파일명(.png/.jpg)으로 넣어주세요.",
+                    text = "좌측/상단의 [Wi-Fi 롬 추가] 버튼을 눌러 휴대폰 브라우저에서 롬과 표지 이미지를 무선으로 전송하세요.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     textAlign = TextAlign.Center,
