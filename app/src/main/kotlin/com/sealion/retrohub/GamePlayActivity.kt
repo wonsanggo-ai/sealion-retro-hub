@@ -64,6 +64,7 @@ import com.sealion.retrohub.data.controller.ConnectedGamepadInfo
 import com.sealion.retrohub.data.controller.ControllerConfig
 import com.sealion.retrohub.data.controller.ControllerSettingsRepository
 import com.sealion.retrohub.data.controller.GamepadDetector
+import com.sealion.retrohub.data.controller.GamepadPortManager
 import com.sealion.retrohub.data.controller.RetroButton
 import com.sealion.retrohub.data.controller.VirtualPadMode
 import com.sealion.retrohub.data.model.ConsoleType
@@ -91,6 +92,7 @@ class GamePlayActivity : ComponentActivity() {
     private var quickSaveBytes: ByteArray? = null
 
     private lateinit var controllerRepo: ControllerSettingsRepository
+    private val portManager = GamepadPortManager()
     private var inputManager: InputManager? = null
 
     private var controllerConfig by mutableStateOf(ControllerConfig())
@@ -226,6 +228,14 @@ class GamePlayActivity : ComponentActivity() {
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (connectedGamepads.size >= 2) {
+                                        Text(
+                                            text = "· ${connectedGamepads.size}P 연결됨",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color(0xFF10B981),
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
                             }
 
@@ -341,6 +351,11 @@ class GamePlayActivity : ComponentActivity() {
                                 manualHideOverride = null
                                 capturingButton = null
                             },
+                            onSwapPlayers = {
+                                connectedGamepads = portManager.swapPlayer1And2(
+                                    GamepadDetector.getConnectedGamepads(this@GamePlayActivity)
+                                )
+                            },
                             onDismiss = {
                                 capturingButton = null
                                 showControllerDialog = false
@@ -358,7 +373,9 @@ class GamePlayActivity : ComponentActivity() {
     }
 
     private fun refreshConnectedGamepads() {
-        connectedGamepads = GamepadDetector.getConnectedGamepads(this)
+        connectedGamepads = portManager.syncWithConnected(
+            GamepadDetector.getConnectedGamepads(this)
+        )
     }
 
     private fun performQuickSave() {
@@ -411,14 +428,16 @@ class GamePlayActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
+        val port = portManager.resolvePort(event.deviceId)
+
         val mappedRetroCode = controllerConfig.resolveRetroKeyCode(code)
         if (mappedRetroCode != null) {
-            retroView?.sendKeyEvent(event.action, mappedRetroCode, 0)
+            retroView?.sendKeyEvent(event.action, mappedRetroCode, port)
             return true
         }
 
         if (code in FALLBACK_GAMEPAD_KEYCODES) {
-            retroView?.sendKeyEvent(event.action, code, 0)
+            retroView?.sendKeyEvent(event.action, code, port)
             return true
         }
 
@@ -430,23 +449,24 @@ class GamePlayActivity : ComponentActivity() {
             return super.dispatchGenericMotionEvent(event)
         }
         val rv = retroView ?: return super.dispatchGenericMotionEvent(event)
+        val port = portManager.resolvePort(event.deviceId)
         rv.sendMotionEvent(
             GLRetroView.MOTION_SOURCE_DPAD,
             event.getAxisValue(MotionEvent.AXIS_HAT_X),
             event.getAxisValue(MotionEvent.AXIS_HAT_Y),
-            0,
+            port,
         )
         rv.sendMotionEvent(
             GLRetroView.MOTION_SOURCE_ANALOG_LEFT,
             event.getAxisValue(MotionEvent.AXIS_X),
             event.getAxisValue(MotionEvent.AXIS_Y),
-            0,
+            port,
         )
         rv.sendMotionEvent(
             GLRetroView.MOTION_SOURCE_ANALOG_RIGHT,
             event.getAxisValue(MotionEvent.AXIS_Z),
             event.getAxisValue(MotionEvent.AXIS_RZ),
-            0,
+            port,
         )
         return true
     }

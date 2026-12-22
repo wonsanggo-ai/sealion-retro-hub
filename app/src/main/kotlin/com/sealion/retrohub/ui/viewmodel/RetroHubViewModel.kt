@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.sealion.retrohub.GamePlayActivity
 import com.sealion.retrohub.data.controller.ControllerSettingsRepository
 import com.sealion.retrohub.data.controller.GamepadDetector
+import com.sealion.retrohub.data.controller.GamepadPortManager
 import com.sealion.retrohub.data.controller.RetroButton
 import com.sealion.retrohub.data.controller.VirtualPadMode
 import com.sealion.retrohub.data.launcher.LaunchResult
@@ -37,6 +38,7 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
     private val releaseUpdater = GitHubReleaseUpdater()
     private val apkInstaller = ApkDownloadInstaller(application)
     private val controllerRepo = ControllerSettingsRepository(application)
+    private val portManager = GamepadPortManager()
     private val wifiUploadServer = WifiRomUploadServer(application) { uploadedLabel ->
         _uiState.update { state ->
             state.copy(wifiUploadLogs = listOf(uploadedLabel) + state.wifiUploadLogs)
@@ -63,7 +65,7 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
                 hasStoragePermission = true,
                 isRetroArchInstalled = embeddedCoresReady,
                 controllerConfig = controllerRepo.loadConfig(),
-                connectedGamepads = GamepadDetector.getConnectedGamepads(app),
+                connectedGamepads = portManager.syncWithConnected(GamepadDetector.getConnectedGamepads(app)),
             )
         }
 
@@ -133,7 +135,7 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
                 showControllerDialog = true,
                 capturingButton = null,
                 controllerConfig = controllerRepo.loadConfig(),
-                connectedGamepads = GamepadDetector.getConnectedGamepads(app),
+                connectedGamepads = portManager.syncWithConnected(GamepadDetector.getConnectedGamepads(app)),
             )
         }
     }

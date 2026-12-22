@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +73,7 @@ fun ControllerSettingsDialog(
     onSelectVirtualPadMode: (VirtualPadMode) -> Unit,
     onResetDefaults: () -> Unit,
     onDismiss: () -> Unit,
+    onSwapPlayers: (() -> Unit)? = null,
 ) {
     Dialog(
         onDismissRequest = {
@@ -130,9 +132,11 @@ fun ControllerSettingsDialog(
                             )
                             Text(
                                 text = if (connectedGamepads.isNotEmpty()) {
-                                    "연결됨: ${connectedGamepads.joinToString(", ") { it.name }}"
+                                    connectedGamepads.joinToString("  |  ") { pad ->
+                                        "${pad.playerPort + 1}P: ${pad.name}"
+                                    }
                                 } else {
-                                    "연결된 조이패드 없음 (블루투스/USB 패드 연결 시 자동 감지)"
+                                    "연결된 조이패드 없음 (최대 4인 블루투스/USB 패드 자동 인식)"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (connectedGamepads.isNotEmpty()) SuccessMint else TextSecondary,
@@ -140,11 +144,20 @@ fun ControllerSettingsDialog(
                         }
                     }
 
-                    SmallControllerButton(
-                        label = "닫기",
-                        icon = Icons.Rounded.Close,
-                        onClick = onDismiss,
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (connectedGamepads.size >= 2 && onSwapPlayers != null) {
+                            SmallControllerButton(
+                                label = "1P↔2P 교체",
+                                icon = Icons.Rounded.SwapHoriz,
+                                onClick = onSwapPlayers,
+                            )
+                        }
+                        SmallControllerButton(
+                            label = "닫기",
+                            icon = Icons.Rounded.Close,
+                            onClick = onDismiss,
+                        )
+                    }
                 }
 
                 // Active key capture banner
