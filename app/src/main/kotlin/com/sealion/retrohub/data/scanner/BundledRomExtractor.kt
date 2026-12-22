@@ -74,6 +74,7 @@ class BundledRomExtractor(
         private val LEGACY_BROKEN_ROMS = listOf(
             "991290385D21EE9E2D.zip",
             "996B77465D220CFD19.zip",
+            "tengaik.zip",
         )
     }
 }
