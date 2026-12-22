@@ -69,8 +69,11 @@ import com.sealion.retrohub.data.controller.RetroButton
 import com.sealion.retrohub.data.controller.VirtualPadMode
 import com.sealion.retrohub.data.model.ConsoleType
 import com.sealion.retrohub.data.model.RomGame
+import com.sealion.retrohub.data.save.SaveSlotInfo
+import com.sealion.retrohub.data.save.SaveStateManager
 import com.sealion.retrohub.data.scanner.RomStoragePaths
 import com.sealion.retrohub.ui.components.ControllerSettingsDialog
+import com.sealion.retrohub.ui.components.SaveStateDialog
 import com.sealion.retrohub.ui.theme.BackgroundDark
 import com.sealion.retrohub.ui.theme.PrimaryCyan
 import com.sealion.retrohub.ui.theme.SealionRetroHubTheme
@@ -89,7 +92,7 @@ import kotlin.math.roundToInt
 class GamePlayActivity : ComponentActivity() {
 
     private var retroView: GLRetroView? = null
-    private var quickSaveBytes: ByteArray? = null
+    private lateinit var saveManager: SaveStateManager
 
     private lateinit var controllerRepo: ControllerSettingsRepository
     private val portManager = GamepadPortManager()
@@ -100,6 +103,8 @@ class GamePlayActivity : ComponentActivity() {
     private var manualHideOverride by mutableStateOf<Boolean?>(null)
     private var showControllerDialog by mutableStateOf(false)
     private var showDisplayAdjustPanel by mutableStateOf(false)
+    private var showSaveDialog by mutableStateOf(false)
+    private var saveSlots by mutableStateOf<List<SaveSlotInfo>>(emptyList())
     private var capturingButton by mutableStateOf<RetroButton?>(null)
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
@@ -140,6 +145,8 @@ class GamePlayActivity : ComponentActivity() {
 
         val biosDir = RomStoragePaths.biosDir(this)
         val savesDir = RomStoragePaths.savesDir(this)
+        saveManager = SaveStateManager(this, romPath)
+        saveSlots = saveManager.listSlots()
 
         val data = GLRetroViewData(this).apply {
             coreFilePath = coreFile.absolutePath
@@ -165,8 +172,8 @@ class GamePlayActivity : ComponentActivity() {
                 var showHudExpanded by remember { mutableStateOf(true) }
 
                 // Auto-collapse top HUD bar after 4s so it never blocks the top of the game screen
-                LaunchedEffect(showHudExpanded, showDisplayAdjustPanel, showControllerDialog) {
-                    if (showHudExpanded && !showDisplayAdjustPanel && !showControllerDialog) {
+                LaunchedEffect(showHudExpanded, showDisplayAdjustPanel, showControllerDialog, showSaveDialog) {
+                    if (showHudExpanded && !showDisplayAdjustPanel && !showControllerDialog && !showSaveDialog) {
                         delay(4000)
                         showHudExpanded = false
                     }
@@ -247,13 +254,16 @@ class GamePlayActivity : ComponentActivity() {
                                 )
                                 HudActionChip(
                                     icon = Icons.Rounded.Save,
-                                    label = "저장",
-                                    onClick = { performQuickSave() },
+                                    label = "빠른 저장",
+                                    onClick = { performSaveToSlot(SaveStateManager.QUICK_SAVE_SLOT_ID) },
                                 )
                                 HudActionChip(
                                     icon = Icons.Rounded.Restore,
-                                    label = "불러오기",
-                                    onClick = { performQuickLoad() },
+                                    label = "세이브 슬롯",
+                                    onClick = {
+                                        saveSlots = saveManager.listSlots()
+                                        showSaveDialog = true
+                                    },
                                 )
                                 HudActionChip(
                                     icon = Icons.Rounded.Gamepad,
@@ -331,6 +341,26 @@ class GamePlayActivity : ComponentActivity() {
                         )
                     }
 
+                    if (showSaveDialog) {
+                        SaveStateDialog(
+                            gameTitle = gameTitle,
+                            slots = saveSlots,
+                            onSaveToSlot = { slotId ->
+                                performSaveToSlot(slotId)
+                                saveSlots = saveManager.listSlots()
+                            },
+                            onLoadFromSlot = { slotId ->
+                                performLoadFromSlot(slotId)
+                                showSaveDialog = false
+                            },
+                            onDeleteSlot = { slotId ->
+                                saveManager.deleteSlot(slotId)
+                                saveSlots = saveManager.listSlots()
+                            },
+                            onDismiss = { showSaveDialog = false },
+                        )
+                    }
+
                     if (showControllerDialog) {
                         ControllerSettingsDialog(
                             config = controllerConfig,
@@ -367,6 +397,12 @@ class GamePlayActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        // Automatically save current game state when exiting or parking/switching apps
+        performAutoSaveSilently()
+        super.onPause()
+    }
+
     override fun onDestroy() {
         inputManager?.unregisterInputDeviceListener(inputDeviceListener)
         super.onDestroy()
@@ -378,27 +414,40 @@ class GamePlayActivity : ComponentActivity() {
         )
     }
 
-    private fun performQuickSave() {
+    private fun performAutoSaveSilently() {
+        if (!::saveManager.isInitialized) return
         runCatching {
             val state = retroView?.serializeState()
             if (state != null && state.isNotEmpty()) {
-                quickSaveBytes = state
-                Toast.makeText(this, "현재 상태를 저장했습니다.", Toast.LENGTH_SHORT).show()
+                saveManager.saveSlot(SaveStateManager.AUTO_SLOT_ID, state)
+            }
+        }
+    }
+
+    private fun performSaveToSlot(slotId: Int) {
+        runCatching {
+            val state = retroView?.serializeState()
+            if (state != null && state.isNotEmpty() && saveManager.saveSlot(slotId, state)) {
+                val label = if (slotId == SaveStateManager.AUTO_SLOT_ID) "자동 저장" else "슬롯 $slotId"
+                Toast.makeText(this, "$label 에 영구 저장되었습니다.", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "상태 저장 실패", Toast.LENGTH_SHORT).show()
             }
         }.onFailure {
             Toast.makeText(this, "상태 저장 실패", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun performQuickLoad() {
-        val saved = quickSaveBytes
+    private fun performLoadFromSlot(slotId: Int) {
+        val saved = saveManager.loadSlot(slotId)
         if (saved == null) {
-            Toast.makeText(this, "저장된 상태가 없습니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "해당 슬롯에 저장된 데이터가 없습니다.", Toast.LENGTH_SHORT).show()
             return
         }
         runCatching {
             retroView?.unserializeState(saved)
-            Toast.makeText(this, "저장된 상태를 불러왔습니다.", Toast.LENGTH_SHORT).show()
+            val label = if (slotId == SaveStateManager.AUTO_SLOT_ID) "자동 저장" else "슬롯 $slotId"
+            Toast.makeText(this, "$label 에서 이어하기 완료!", Toast.LENGTH_SHORT).show()
         }.onFailure {
             Toast.makeText(this, "불러오기 실패", Toast.LENGTH_SHORT).show()
         }
@@ -420,7 +469,7 @@ class GamePlayActivity : ComponentActivity() {
             return true
         }
 
-        if (showControllerDialog || showDisplayAdjustPanel) {
+        if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog) {
             return super.dispatchKeyEvent(event)
         }
 
@@ -445,7 +494,7 @@ class GamePlayActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (showControllerDialog || showDisplayAdjustPanel) {
+        if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog) {
             return super.dispatchGenericMotionEvent(event)
         }
         val rv = retroView ?: return super.dispatchGenericMotionEvent(event)
