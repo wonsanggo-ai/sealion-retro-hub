@@ -2,7 +2,6 @@ package com.sealion.retrohub
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color as AndroidColor
 import android.hardware.input.InputManager
 import android.os.Bundle
 import android.view.KeyEvent
@@ -10,9 +9,7 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -27,22 +24,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Gamepad
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,11 +75,15 @@ import com.sealion.retrohub.ui.theme.PrimaryCyan
 import com.sealion.retrohub.ui.theme.SealionRetroHubTheme
 import com.sealion.retrohub.ui.theme.SurfaceBorder
 import com.sealion.retrohub.ui.theme.SurfaceDark
+import com.sealion.retrohub.ui.theme.SurfaceElevated
 import com.sealion.retrohub.ui.theme.TextPrimary
+import com.sealion.retrohub.ui.theme.TextSecondary
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.ShaderConfig
+import kotlinx.coroutines.delay
 import java.io.File
+import kotlin.math.roundToInt
 
 class GamePlayActivity : ComponentActivity() {
 
@@ -90,6 +97,7 @@ class GamePlayActivity : ComponentActivity() {
     private var connectedGamepads by mutableStateOf<List<ConnectedGamepadInfo>>(emptyList())
     private var manualHideOverride by mutableStateOf<Boolean?>(null)
     private var showControllerDialog by mutableStateOf(false)
+    private var showDisplayAdjustPanel by mutableStateOf(false)
     private var capturingButton by mutableStateOf<RetroButton?>(null)
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
@@ -100,11 +108,9 @@ class GamePlayActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Intentionally NOT calling enableEdgeToEdge() so BYD DiLink top status bar
+        // and bottom climate dock do not overlap the game viewport.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
-        )
 
         controllerRepo = ControllerSettingsRepository(this)
         controllerConfig = controllerRepo.loadConfig()
@@ -154,93 +160,163 @@ class GamePlayActivity : ComponentActivity() {
                     VirtualPadMode.ALWAYS_ON -> true
                 }
                 val showTouchPad = manualHideOverride ?: defaultShowPad
+                var showHudExpanded by remember { mutableStateOf(true) }
+
+                // Auto-collapse top HUD bar after 4s so it never blocks the top of the game screen
+                LaunchedEffect(showHudExpanded, showDisplayAdjustPanel, showControllerDialog) {
+                    if (showHudExpanded && !showDisplayAdjustPanel && !showControllerDialog) {
+                        delay(4000)
+                        showHudExpanded = false
+                    }
+                }
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black),
+                        .background(Color.Black)
+                        .systemBarsPadding(),
                 ) {
-                    // Fullscreen built-in Libretro OpenGL view
-                    AndroidView(
-                        factory = { createdRetroView },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-
-                    // Top floating HUD bar
-                    Row(
+                    // Game viewport framed safely inside system bars + user top/bottom margins + scale
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .safeDrawingPadding()
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                            .align(Alignment.TopCenter),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .fillMaxSize()
+                            .padding(
+                                top = controllerConfig.topMarginDp.dp,
+                                bottom = controllerConfig.bottomMarginDp.dp,
+                            ),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Surface(
-                            color = SurfaceDark.copy(alpha = 0.72f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, SurfaceBorder.copy(alpha = 0.7f)),
+                        val scaleFraction = (controllerConfig.screenScalePercent / 100f).coerceIn(0.7f, 1f)
+                        AndroidView(
+                            factory = { createdRetroView },
+                            modifier = Modifier.fillMaxSize(scaleFraction),
+                        )
+                    }
+
+                    // Top floating HUD bar (auto-hides to a compact corner menu button)
+                    if (showHudExpanded) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .align(Alignment.TopCenter),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Surface(
+                                color = SurfaceDark.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, SurfaceBorder.copy(alpha = 0.7f)),
                             ) {
-                                Text(
-                                    text = consoleType.badgeLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = PrimaryCyan,
-                                    fontWeight = FontWeight.Bold,
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = consoleType.badgeLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = PrimaryCyan,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = gameTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HudActionChip(
+                                    icon = Icons.Rounded.AspectRatio,
+                                    label = "화면 맞춤",
+                                    onClick = { showDisplayAdjustPanel = !showDisplayAdjustPanel },
                                 )
-                                Text(
-                                    text = gameTitle,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                HudActionChip(
+                                    icon = Icons.Rounded.Save,
+                                    label = "저장",
+                                    onClick = { performQuickSave() },
+                                )
+                                HudActionChip(
+                                    icon = Icons.Rounded.Restore,
+                                    label = "불러오기",
+                                    onClick = { performQuickLoad() },
+                                )
+                                HudActionChip(
+                                    icon = Icons.Rounded.Gamepad,
+                                    label = if (showTouchPad) "패드 숨김" else "패드 표시",
+                                    onClick = { manualHideOverride = !showTouchPad },
+                                )
+                                HudActionChip(
+                                    icon = Icons.Rounded.Tune,
+                                    label = "키맵핑",
+                                    onClick = { showControllerDialog = true },
+                                )
+                                HudActionChip(
+                                    icon = Icons.Rounded.Close,
+                                    label = "종료",
+                                    tint = Color(0xFFFF5A5F),
+                                    onClick = { finish() },
                                 )
                             }
                         }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            HudActionChip(
-                                icon = Icons.Rounded.Save,
-                                label = "저장",
-                                onClick = { performQuickSave() },
-                            )
-                            HudActionChip(
-                                icon = Icons.Rounded.Restore,
-                                label = "불러오기",
-                                onClick = { performQuickLoad() },
-                            )
-                            HudActionChip(
-                                icon = Icons.Rounded.Gamepad,
-                                label = if (showTouchPad) "패드 숨김" else "패드 표시",
-                                onClick = { manualHideOverride = !showTouchPad },
-                            )
-                            HudActionChip(
-                                icon = Icons.Rounded.Tune,
-                                label = "키맵핑",
-                                onClick = { showControllerDialog = true },
-                            )
-                            HudActionChip(
-                                icon = Icons.Rounded.Close,
-                                label = "종료",
-                                tint = Color(0xFFFF5A5F),
-                                onClick = { finish() },
-                            )
+                    } else {
+                        Surface(
+                            color = SurfaceDark.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, SurfaceBorder.copy(alpha = 0.55f)),
+                            onClick = { showHudExpanded = true },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Menu,
+                                    contentDescription = "메뉴 열기",
+                                    tint = PrimaryCyan,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "메뉴",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextPrimary,
+                                )
+                            }
                         }
                     }
 
+                    // Live Screen Framing / Safe-Area Adjustment Overlay
+                    if (showDisplayAdjustPanel) {
+                        DisplaySafeAreaOverlay(
+                            topMarginDp = controllerConfig.topMarginDp,
+                            bottomMarginDp = controllerConfig.bottomMarginDp,
+                            scalePercent = controllerConfig.screenScalePercent,
+                            onUpdate = { topDp, bottomDp, scale ->
+                                controllerConfig = controllerRepo.saveDisplayMargins(topDp, bottomDp, scale)
+                            },
+                            onClose = { showDisplayAdjustPanel = false },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(16.dp),
+                        )
+                    }
+
                     // Semi-transparent virtual touch controller
-                    if (showTouchPad) {
+                    if (showTouchPad && !showDisplayAdjustPanel) {
                         TouchControllerOverlay(
                             onKey = { action, keyCode ->
                                 retroView?.sendKeyEvent(action, keyCode, 0)
                             },
                             modifier = Modifier
                                 .fillMaxSize()
-                                .safeDrawingPadding()
                                 .padding(horizontal = 18.dp, vertical = 18.dp),
                         )
                     }
@@ -314,7 +390,6 @@ class GamePlayActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
 
-        // When capturing a key inside ControllerSettingsDialog, bind it directly
         val targetCapture = capturingButton
         if (showControllerDialog && targetCapture != null) {
             if (event.action == KeyEvent.ACTION_DOWN) {
@@ -328,7 +403,7 @@ class GamePlayActivity : ComponentActivity() {
             return true
         }
 
-        if (showControllerDialog) {
+        if (showControllerDialog || showDisplayAdjustPanel) {
             return super.dispatchKeyEvent(event)
         }
 
@@ -351,7 +426,9 @@ class GamePlayActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (showControllerDialog) return super.dispatchGenericMotionEvent(event)
+        if (showControllerDialog || showDisplayAdjustPanel) {
+            return super.dispatchGenericMotionEvent(event)
+        }
         val rv = retroView ?: return super.dispatchGenericMotionEvent(event)
         rv.sendMotionEvent(
             GLRetroView.MOTION_SOURCE_DPAD,
@@ -397,6 +474,139 @@ class GamePlayActivity : ComponentActivity() {
 }
 
 @Composable
+private fun DisplaySafeAreaOverlay(
+    topMarginDp: Int,
+    bottomMarginDp: Int,
+    scalePercent: Int,
+    onUpdate: (topDp: Int, bottomDp: Int, scalePercent: Int) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = SurfaceDark.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.5.dp, PrimaryCyan),
+        modifier = modifier
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "차량 화면 맞춤 (실시간 반영 · 자동 저장)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PrimaryCyan,
+                    fontWeight = FontWeight.Bold,
+                )
+                HudActionChip(
+                    icon = Icons.Rounded.Close,
+                    label = "완료",
+                    onClick = onClose,
+                )
+            }
+
+            // Quick presets for BYD DiLink top/bottom bars
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PresetChip("기본 (0)", modifier = Modifier.weight(1f)) {
+                    onUpdate(0, 0, 100)
+                }
+                PresetChip("BYD 추천", modifier = Modifier.weight(1f)) {
+                    onUpdate(40, 72, 100)
+                }
+                PresetChip("넓은 여백", modifier = Modifier.weight(1f)) {
+                    onUpdate(64, 104, 100)
+                }
+                PresetChip("85% 축소", modifier = Modifier.weight(1f)) {
+                    onUpdate(24, 48, 85)
+                }
+            }
+
+            MarginSliderRow(
+                label = "상단 여백 (상태바 회피): ${topMarginDp}dp",
+                value = topMarginDp.toFloat(),
+                range = 0f..160f,
+                onValueChange = { onUpdate(it.roundToInt(), bottomMarginDp, scalePercent) },
+            )
+            MarginSliderRow(
+                label = "하단 여백 (공조바 회피): ${bottomMarginDp}dp",
+                value = bottomMarginDp.toFloat(),
+                range = 0f..200f,
+                onValueChange = { onUpdate(topMarginDp, it.roundToInt(), scalePercent) },
+            )
+            MarginSliderRow(
+                label = "화면 크기: ${scalePercent}%",
+                value = scalePercent.toFloat(),
+                range = 70f..100f,
+                onValueChange = { onUpdate(topMarginDp, bottomMarginDp, it.roundToInt()) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PresetChip(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = SurfaceElevated,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = TextPrimary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarginSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+) {
+    Column {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+        )
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = PrimaryCyan,
+                activeTrackColor = PrimaryCyan,
+                inactiveTrackColor = SurfaceElevated,
+            ),
+        )
+    }
+}
+
+@Composable
 private fun HudActionChip(
     icon: ImageVector,
     label: String,
@@ -404,7 +614,7 @@ private fun HudActionChip(
     tint: Color = PrimaryCyan,
 ) {
     Surface(
-        color = SurfaceDark.copy(alpha = 0.78f),
+        color = SurfaceDark.copy(alpha = 0.82f),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, SurfaceBorder.copy(alpha = 0.8f)),
         onClick = onClick,
@@ -435,7 +645,6 @@ private fun TouchControllerOverlay(
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier) {
-        // Left D-Pad
         Column(
             modifier = Modifier.align(Alignment.BottomStart),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -449,7 +658,6 @@ private fun TouchControllerOverlay(
             PadButton(label = "▼", size = 54.dp, keyCode = KeyEvent.KEYCODE_DPAD_DOWN, onKey = onKey)
         }
 
-        // Center COIN (Select) & START
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -460,7 +668,6 @@ private fun TouchControllerOverlay(
             PillPadButton(label = "START", keyCode = KeyEvent.KEYCODE_BUTTON_START, onKey = onKey)
         }
 
-        // Right Action Buttons (A/B/X/Y + L/R)
         Column(
             modifier = Modifier.align(Alignment.BottomEnd),
             horizontalAlignment = Alignment.CenterHorizontally,

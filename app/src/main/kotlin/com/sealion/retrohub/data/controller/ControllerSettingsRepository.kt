@@ -31,6 +31,11 @@ data class ControllerConfig(
     val virtualPadMode: VirtualPadMode = VirtualPadMode.AUTO,
     /** Maps logical RetroButton -> physical Android KeyEvent.keyCode */
     val keyMappings: Map<RetroButton, Int> = RetroButton.entries.associateWith { it.defaultKeyCode },
+    /** Extra top/bottom inset padding in dp to avoid BYD DiLink top/bottom system overlays */
+    val topMarginDp: Int = 0,
+    val bottomMarginDp: Int = 0,
+    /** Screen scale percentage (70..100) for quick framing inside car display */
+    val screenScalePercent: Int = 100,
 ) {
     /**
      * Resolves a physical Android KeyEvent.keyCode into the target Libretro KeyEvent.keyCode.
@@ -53,10 +58,25 @@ class ControllerSettingsRepository(context: Context) {
         val mappings = RetroButton.entries.associateWith { button ->
             prefs.getInt(mappingKey(button), button.defaultKeyCode)
         }
+        val topMarginDp = prefs.getInt(KEY_TOP_MARGIN_DP, 0).coerceIn(0, 160)
+        val bottomMarginDp = prefs.getInt(KEY_BOTTOM_MARGIN_DP, 0).coerceIn(0, 200)
+        val screenScalePercent = prefs.getInt(KEY_SCREEN_SCALE_PERCENT, 100).coerceIn(70, 100)
         return ControllerConfig(
             virtualPadMode = mode,
             keyMappings = mappings,
+            topMarginDp = topMarginDp,
+            bottomMarginDp = bottomMarginDp,
+            screenScalePercent = screenScalePercent,
         )
+    }
+
+    fun saveDisplayMargins(topDp: Int, bottomDp: Int, scalePercent: Int): ControllerConfig {
+        prefs.edit()
+            .putInt(KEY_TOP_MARGIN_DP, topDp.coerceIn(0, 160))
+            .putInt(KEY_BOTTOM_MARGIN_DP, bottomDp.coerceIn(0, 200))
+            .putInt(KEY_SCREEN_SCALE_PERCENT, scalePercent.coerceIn(70, 100))
+            .apply()
+        return loadConfig()
     }
 
     fun saveVirtualPadMode(mode: VirtualPadMode): ControllerConfig {
@@ -88,6 +108,9 @@ class ControllerSettingsRepository(context: Context) {
     companion object {
         private const val PREFS_NAME = "sealion_controller_settings"
         private const val KEY_VIRTUAL_PAD_MODE = "virtual_pad_mode"
+        private const val KEY_TOP_MARGIN_DP = "display_top_margin_dp"
+        private const val KEY_BOTTOM_MARGIN_DP = "display_bottom_margin_dp"
+        private const val KEY_SCREEN_SCALE_PERCENT = "display_screen_scale_percent"
 
         fun formatKeyCodeName(keyCode: Int): String {
             val raw = KeyEvent.keyCodeToString(keyCode)
