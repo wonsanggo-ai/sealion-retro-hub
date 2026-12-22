@@ -75,6 +75,7 @@ class BundledRomExtractor(
             "991290385D21EE9E2D.zip",
             "996B77465D220CFD19.zip",
             "tengaik.zip",
+            "tengai.zip",
         )
     }
 }

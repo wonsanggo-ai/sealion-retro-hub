@@ -122,6 +122,7 @@ class RomScanner(
             "bublbobl" to "보글보글",
             "snowbros" to "스노우 브라더스",
             "tengai" to "텐가이 (전국 블레이드)",
+            "tengaij" to "텐가이 (전국 블레이드)",
             "tengaik" to "텐가이 (전국 블레이드)",
             "punisher" to "퍼니셔",
             "s1945" to "스트라이커즈 1945",
