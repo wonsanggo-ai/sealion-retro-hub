@@ -72,6 +72,7 @@ fun WirelessGamepadDialog(
     onConnectUsbDevice: (Int) -> Unit,
     onDisconnectUsbDevice: (Int) -> Unit,
     onDismiss: () -> Unit,
+    onOpenPhoneControllerMode: (() -> Unit)? = null,
 ) {
     var selectedTab by remember { mutableStateOf(0) } // 0 = Wi-Fi Bridge, 1 = USB Direct & Diagnostics
 
@@ -168,6 +169,7 @@ fun WirelessGamepadDialog(
                         serverState = serverState,
                         onStart = onStartWifiServer,
                         onStop = onStopWifiServer,
+                        onOpenPhoneControllerMode = onOpenPhoneControllerMode,
                     )
                 } else {
                     UsbDirectTabContent(
@@ -189,8 +191,48 @@ private fun WifiBridgeTabContent(
     serverState: WifiGamepadServerState,
     onStart: () -> Unit,
     onStop: () -> Unit,
+    onOpenPhoneControllerMode: (() -> Unit)? = null,
 ) {
     val primaryUrl = serverState.urls.firstOrNull().orEmpty()
+
+    if (onOpenPhoneControllerMode != null) {
+        Surface(
+            color = SuccessMint.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.5.dp, SuccessMint),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenPhoneControllerMode),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "📱 이 기기(스마트폰)를 씨라이언 7 무선 패드로 쓰기 (추천!)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SuccessMint,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "스마트폰에 같은 앱을 설치해 여기를 누르면, 폰에 페어링된 블루투스 패드 입력을 크롬 제한 없이 차량으로 직결 중계합니다.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                DialogPillButton(
+                    label = "패드 모드 열기",
+                    icon = Icons.Rounded.SportsEsports,
+                    onClick = onOpenPhoneControllerMode,
+                )
+            }
+        }
+    }
 
     if (serverState.error != null) {
         Surface(

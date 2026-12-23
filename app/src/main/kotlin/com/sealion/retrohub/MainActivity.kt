@@ -50,6 +50,10 @@ class MainActivity : ComponentActivity() {
                     onRefreshUsbDiagnostics = viewModel::refreshUsbDiagnostics,
                     onConnectUsbDevice = viewModel::connectUsbDevice,
                     onDisconnectUsbDevice = viewModel::disconnectUsbDevice,
+                    onOpenPhoneControllerMode = {
+                        viewModel.stopWifiGamepadServer()
+                        startActivity(PhoneControllerActivity.createIntent(this@MainActivity))
+                    },
                     onOpenControllerSettings = viewModel::openControllerDialog,
                     onDismissControllerSettings = viewModel::dismissControllerDialog,
                     onStartKeyCapture = viewModel::startKeyCapture,

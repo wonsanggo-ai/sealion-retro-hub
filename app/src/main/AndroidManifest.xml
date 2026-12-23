@@ -39,6 +39,12 @@
             android:exported="false"
             android:theme="@style/Theme.SealionRetroHub" />
 
+        <activity
+            android:name=".PhoneControllerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.SealionRetroHub" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

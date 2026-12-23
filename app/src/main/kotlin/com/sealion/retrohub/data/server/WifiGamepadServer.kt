@@ -18,7 +18,10 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -57,6 +60,8 @@ object WifiGamepadServer {
 
     private const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private const val MAX_PLAYERS = 4
+    const val DISCOVERY_UDP_PORT = 8099
+    const val DISCOVERY_PREFIX = "SEALION_RETRO_HUB:"
 
     const val MOTION_SOURCE_DPAD = 0
     const val MOTION_SOURCE_ANALOG_LEFT = 1
@@ -71,6 +76,7 @@ object WifiGamepadServer {
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
     private var acceptJob: Job? = null
+    private var beaconJob: Job? = null
 
     private val clientIdCounter = AtomicInteger(1)
     private val clients = ConcurrentHashMap<Int, RemoteGamepadClient>()
@@ -117,6 +123,25 @@ object WifiGamepadServer {
             }
         }
 
+        beaconJob = serverScope.launch {
+            val payload = "$DISCOVERY_PREFIX$port".toByteArray(StandardCharsets.UTF_8)
+            val broadcastAddr = runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull()
+            val udpSocket = runCatching {
+                DatagramSocket().apply { broadcast = true }
+            }.getOrNull()
+            try {
+                while (isActive && !socket.isClosed && udpSocket != null && broadcastAddr != null) {
+                    runCatching {
+                        val packet = DatagramPacket(payload, payload.size, broadcastAddr, DISCOVERY_UDP_PORT)
+                        udpSocket.send(packet)
+                    }
+                    kotlinx.coroutines.delay(1200)
+                }
+            } finally {
+                runCatching { udpSocket?.close() }
+            }
+        }
+
         return Result.success(_state.value)
     }
 
@@ -126,6 +151,8 @@ object WifiGamepadServer {
         serverSocket = null
         acceptJob?.cancel()
         acceptJob = null
+        beaconJob?.cancel()
+        beaconJob = null
         scope?.cancel()
         scope = null
         clientSockets.values.forEach { runCatching { it.close() } }
@@ -196,6 +223,14 @@ object WifiGamepadServer {
                 sendWsTextFrame(output, "A:$assignedPort")
 
                 runWebSocketLoop(clientId, input, output)
+            } else if (method == "GET" && path == "/ping") {
+                writeHttpResponse(
+                    output = output,
+                    statusCode = 200,
+                    statusText = "OK",
+                    contentType = "text/plain; charset=utf-8",
+                    body = "SEALION_RETRO_HUB".toByteArray(StandardCharsets.UTF_8),
+                )
             } else if (method == "GET" && (path == "/" || path == "/index.html")) {
                 writeHttpResponse(
                     output = output,
@@ -593,6 +628,9 @@ object WifiGamepadServer {
     <span id="btName">🎮 블루투스 게임패드 중계 활성</span>
     <button id="stickDpadBtn" class="chip active" style="padding:3px 7px;font-size:11px;">스틱→십자키 ON</button>
   </div>
+  <div id="httpWarn" class="bt-banner" style="background:#2A1F0B;border-color:#F59E0B;color:#FDE68A;">
+    <span>⚠️ 크롬 HTTP 보안 제한으로 블루투스 패드가 안 잡히면 폰에도 같은 앱 설치 후 [폰 컨트롤러 모드]를 쓰세요!</span>
+  </div>
 
   <div class="pad-area">
     <div class="left-zone">
@@ -805,6 +843,26 @@ object WifiGamepadServer {
   };
   dpad.addEventListener('pointerup', releaseDpad);
   dpad.addEventListener('pointercancel', releaseDpad);
+
+  // Show warning if browser blocks Gamepad API on non-HTTPS local IP
+  if (!window.isSecureContext) {
+    document.getElementById('httpWarn').classList.add('show');
+  }
+
+  // Prevent browser/Android keyboard focus hijacking for arrow/enter/gamepad keys
+  const KEY_MAP = {
+    ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22,
+    Enter: 96, ' ': 96, z: 96, Z: 96, x: 97, X: 97,
+    a: 99, A: 99, s: 100, S: 100, Shift: 109,
+  };
+  window.addEventListener('keydown', (e) => {
+    const code = KEY_MAP[e.key];
+    if (code) { e.preventDefault(); sendKey(code, true); }
+  }, { passive: false });
+  window.addEventListener('keyup', (e) => {
+    const code = KEY_MAP[e.key];
+    if (code) { e.preventDefault(); sendKey(code, false); }
+  }, { passive: false });
 
   // Automatic Bluetooth / USB Physical Gamepad Bridge (Web Gamepad API)
   const W3C_TO_ANDROID = {

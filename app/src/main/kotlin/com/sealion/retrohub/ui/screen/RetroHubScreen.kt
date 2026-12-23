@@ -90,6 +90,7 @@ fun RetroHubScreen(
     onRefreshUsbDiagnostics: () -> Unit,
     onConnectUsbDevice: (Int) -> Unit,
     onDisconnectUsbDevice: (Int) -> Unit,
+    onOpenPhoneControllerMode: () -> Unit,
     onOpenControllerSettings: () -> Unit,
     onDismissControllerSettings: () -> Unit,
     onStartKeyCapture: (RetroButton) -> Unit,
@@ -211,6 +212,10 @@ fun RetroHubScreen(
             onConnectUsbDevice = onConnectUsbDevice,
             onDisconnectUsbDevice = onDisconnectUsbDevice,
             onDismiss = onDismissWirelessGamepad,
+            onOpenPhoneControllerMode = {
+                onDismissWirelessGamepad()
+                onOpenPhoneControllerMode()
+            },
         )
     }
 
