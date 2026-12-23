@@ -369,7 +369,7 @@ class WifiGamepadClient {
 
     private fun listenForUdpBeacon(timeoutMs: Int, localIps: Set<String>): DiscoveredCarServer? {
         var sock: DatagramSocket? = null
-        return try {
+        try {
             sock = DatagramSocket(WifiGamepadServer.DISCOVERY_UDP_PORT).apply {
                 reuseAddress = true
             }
@@ -392,7 +392,7 @@ class WifiGamepadClient {
                 }
             }
         } catch (_: Exception) {
-            null
+            return null
         } finally {
             runCatching { sock?.close() }
         }
