@@ -28,6 +28,16 @@ class ApkDownloadInstaller(private val context: Context) {
             Uri.parse("package:${context.packageName}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
+    fun openUrlInBrowser(url: String): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     suspend fun downloadAndInstall(
         downloadUrl: String,
         fileName: String,

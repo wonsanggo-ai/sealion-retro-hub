@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
                     onOpenRetroArch = viewModel::openRetroArchApp,
                     onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
                     onInstallAppUpdate = viewModel::installAppUpdate,
+                    onOpenUpdateInBrowser = viewModel::openUpdateInBrowser,
                     onDismissErrorDialog = viewModel::dismissErrorDialog,
                 )
             }

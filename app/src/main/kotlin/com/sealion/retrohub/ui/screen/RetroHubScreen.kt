@@ -101,6 +101,7 @@ fun RetroHubScreen(
     onOpenRetroArch: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallAppUpdate: () -> Unit,
+    onOpenUpdateInBrowser: () -> Unit,
     onDismissErrorDialog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -184,6 +185,7 @@ fun RetroHubScreen(
             onOpenRetroArch = onOpenRetroArch,
             onCheckUpdates = onCheckUpdates,
             onInstallAppUpdate = onInstallAppUpdate,
+            onOpenUpdateInBrowser = onOpenUpdateInBrowser,
             onDismiss = onDismissSetup,
         )
     }

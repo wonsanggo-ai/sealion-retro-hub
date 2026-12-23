@@ -315,11 +315,26 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
 
     fun installAppUpdate() {
         val release = _uiState.value.availableUpdate ?: return
+        _uiState.update { it.copy(showSetupDialog = true) }
         downloadAndInstallApk(
             label = "Sealion Retro Hub ${release.versionTag} 다운로드 중...",
             url = release.apkDownloadUrl,
             fileName = release.apkFileName,
         )
+    }
+
+    fun openUpdateInBrowser() {
+        val release = _uiState.value.availableUpdate ?: return
+        val opened = apkInstaller.openUrlInBrowser(release.apkDownloadUrl)
+        _uiState.update {
+            it.copy(
+                updateStatusMessage = if (opened) {
+                    "브라우저에서 ${release.versionTag} APK 다운로드를 열었습니다."
+                } else {
+                    "브라우저를 열 수 없습니다. GitHub Releases에서 직접 다운로드해 주세요."
+                }
+            )
+        }
     }
 
     fun installRetroArch() {
@@ -381,12 +396,17 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
 
                 ApkInstallResult.UnknownSourcesPermissionNeeded -> {
                     val app = getApplication<Application>()
-                    runCatching {
+                    val openedSettings = runCatching {
                         app.startActivity(apkInstaller.buildUnknownSourcesSettingsIntent())
-                    }
+                        true
+                    }.getOrDefault(false)
                     _uiState.update {
                         it.copy(
-                            updateStatusMessage = "먼저 '이 출처의 앱 허용' 스위치를 켠 뒤 다시 설치 버튼을 눌러주세요."
+                            updateStatusMessage = if (openedSettings) {
+                                "먼저 '이 출처의 앱 허용' 스위치를 켠 뒤 다시 업데이트를 눌러주세요. (차량 정책으로 막히면 '브라우저로 받기'를 이용하세요)"
+                            } else {
+                                "차량에서 '알 수 없는 앱 설치' 설정 화면을 열 수 없습니다. 아래 [브라우저로 받기] 버튼을 눌러 설치해 주세요."
+                            }
                         )
                     }
                 }

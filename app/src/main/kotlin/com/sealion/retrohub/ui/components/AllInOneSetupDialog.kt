@@ -69,6 +69,7 @@ fun AllInOneSetupDialog(
     onOpenRetroArch: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallAppUpdate: () -> Unit,
+    onOpenUpdateInBrowser: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val firstActionFocus = remember { FocusRequester() }
@@ -202,41 +203,60 @@ fun AllInOneSetupDialog(
 
                 // 4. GitHub OTA Auto-Update
                 val update = uiState.availableUpdate
+                val updateSubtitle = buildString {
+                    if (update != null) {
+                        append("새 버전 ${update.versionTag} 출시!\n${update.releaseNotes}")
+                    } else {
+                        append("현재 버전 v${uiState.currentVersion} · 새 릴리스가 올라오면 자동으로 알려드립니다.")
+                    }
+                    if (!uiState.updateStatusMessage.isNullOrBlank()) {
+                        append("\n\n상태: ${uiState.updateStatusMessage}")
+                    }
+                }
                 SetupStatusCard(
                     title = "4. 앱 자동 업데이트 (GitHub Releases)",
-                    subtitle = when {
-                        update != null -> "새 버전 ${update.versionTag} 출시!\n${update.releaseNotes}"
-                        uiState.updateStatusMessage != null -> uiState.updateStatusMessage
-                        else -> "현재 버전 v${uiState.currentVersion} · 새 릴리스가 올라오면 자동으로 알려드립니다."
-                    },
+                    subtitle = updateSubtitle,
                     isReady = update == null,
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        if (update != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (update != null) {
+                                DialogActionButton(
+                                    label = "${update.versionTag} 자동 업데이트",
+                                    icon = Icons.Rounded.SystemUpdate,
+                                    accent = PrimaryCyan,
+                                    enabled = uiState.downloadTask == null,
+                                    onClick = onInstallAppUpdate,
+                                    onBack = onDismiss,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                             DialogActionButton(
-                                label = "${update.versionTag} 자동 업데이트",
+                                label = if (uiState.isCheckingUpdate) "확인 중..." else "업데이트 확인",
                                 icon = Icons.Rounded.SystemUpdate,
-                                accent = PrimaryCyan,
-                                enabled = uiState.downloadTask == null,
-                                onClick = onInstallAppUpdate,
+                                accent = SurfaceBorder,
+                                enabled = !uiState.isCheckingUpdate && uiState.downloadTask == null,
+                                onClick = onCheckUpdates,
                                 onBack = onDismiss,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(firstActionFocus),
                             )
                         }
-                        DialogActionButton(
-                            label = if (uiState.isCheckingUpdate) "확인 중..." else "업데이트 확인",
-                            icon = Icons.Rounded.SystemUpdate,
-                            accent = SurfaceBorder,
-                            enabled = !uiState.isCheckingUpdate && uiState.downloadTask == null,
-                            onClick = onCheckUpdates,
-                            onBack = onDismiss,
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(firstActionFocus),
-                        )
+                        if (update != null) {
+                            DialogActionButton(
+                                label = "브라우저로 직접 받기 (차량 인앱 설치가 막힐 때)",
+                                icon = Icons.Rounded.OpenInNew,
+                                accent = SurfaceBorder,
+                                enabled = uiState.downloadTask == null,
+                                onClick = onOpenUpdateInBrowser,
+                                onBack = onDismiss,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
