@@ -59,6 +59,7 @@ import com.sealion.retrohub.ui.components.GameCard
 import com.sealion.retrohub.ui.components.RefreshActionButton
 import com.sealion.retrohub.ui.components.RetroArchErrorDialog
 import com.sealion.retrohub.ui.components.WifiUploadDialog
+import com.sealion.retrohub.ui.components.WirelessGamepadDialog
 import com.sealion.retrohub.ui.components.gamepadClickableKeys
 import com.sealion.retrohub.ui.state.RetroHubUiState
 import com.sealion.retrohub.ui.theme.BackgroundDark
@@ -82,6 +83,13 @@ fun RetroHubScreen(
     onDismissSetup: () -> Unit,
     onOpenWifiUpload: () -> Unit,
     onDismissWifiUpload: () -> Unit,
+    onOpenWirelessGamepad: () -> Unit,
+    onDismissWirelessGamepad: () -> Unit,
+    onStartWifiGamepadServer: () -> Unit,
+    onStopWifiGamepadServer: () -> Unit,
+    onRefreshUsbDiagnostics: () -> Unit,
+    onConnectUsbDevice: (Int) -> Unit,
+    onDisconnectUsbDevice: (Int) -> Unit,
     onOpenControllerSettings: () -> Unit,
     onDismissControllerSettings: () -> Unit,
     onStartKeyCapture: (RetroButton) -> Unit,
@@ -98,6 +106,8 @@ fun RetroHubScreen(
 ) {
     val firstTabFocusRequester = remember { FocusRequester() }
     val hasSetupAlert = !uiState.isRetroArchInstalled || uiState.availableUpdate != null
+    val wirelessPadCount = uiState.wifiGamepadState.connectedClients.size +
+        uiState.usbDevices.count { it.isConnectedDirect }
 
     BoxWithConstraints(
         modifier = modifier
@@ -114,9 +124,11 @@ fun RetroHubScreen(
                     countForTab = uiState::countForTab,
                     isLoading = uiState.isLoading,
                     hasSetupAlert = hasSetupAlert,
+                    wirelessPadCount = wirelessPadCount,
                     firstTabFocusRequester = firstTabFocusRequester,
                     onSelectTab = onSelectTab,
                     onRefresh = onRefresh,
+                    onOpenWirelessGamepad = onOpenWirelessGamepad,
                     onOpenWifiUpload = onOpenWifiUpload,
                     onOpenSetup = onOpenSetup,
                 )
@@ -140,9 +152,11 @@ fun RetroHubScreen(
                     countForTab = uiState::countForTab,
                     isLoading = uiState.isLoading,
                     hasSetupAlert = hasSetupAlert,
+                    wirelessPadCount = wirelessPadCount,
                     firstTabFocusRequester = firstTabFocusRequester,
                     onSelectTab = onSelectTab,
                     onRefresh = onRefresh,
+                    onOpenWirelessGamepad = onOpenWirelessGamepad,
                     onOpenWifiUpload = onOpenWifiUpload,
                     onOpenSetup = onOpenSetup,
                 )
@@ -180,6 +194,21 @@ fun RetroHubScreen(
             serverError = uiState.wifiServerError,
             uploadedLogs = uiState.wifiUploadLogs,
             onDismiss = onDismissWifiUpload,
+        )
+    }
+
+    if (uiState.showWirelessGamepadDialog) {
+        WirelessGamepadDialog(
+            serverState = uiState.wifiGamepadState,
+            usbDevices = uiState.usbDevices,
+            inputDiagnostics = uiState.inputDiagnostics,
+            usbStatusMessage = uiState.usbStatusMessage,
+            onStartWifiServer = onStartWifiGamepadServer,
+            onStopWifiServer = onStopWifiGamepadServer,
+            onRefreshUsb = onRefreshUsbDiagnostics,
+            onConnectUsbDevice = onConnectUsbDevice,
+            onDisconnectUsbDevice = onDisconnectUsbDevice,
+            onDismiss = onDismissWirelessGamepad,
         )
     }
 

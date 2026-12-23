@@ -9,6 +9,11 @@
     <!-- Trigger Android package installer for OTA updates -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Optional USB Host support for direct wired / 2.4GHz gamepad reading -->
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"

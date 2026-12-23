@@ -3,9 +3,12 @@ package com.sealion.retrohub.ui.state
 import com.sealion.retrohub.BuildConfig
 import com.sealion.retrohub.data.controller.ConnectedGamepadInfo
 import com.sealion.retrohub.data.controller.ControllerConfig
+import com.sealion.retrohub.data.controller.InputDeviceDiagnostic
 import com.sealion.retrohub.data.controller.RetroButton
+import com.sealion.retrohub.data.controller.UsbDeviceDiagnostic
 import com.sealion.retrohub.data.model.ConsoleTab
 import com.sealion.retrohub.data.model.RomGame
+import com.sealion.retrohub.data.server.WifiGamepadServerState
 import com.sealion.retrohub.data.updater.ReleaseInfo
 
 data class ErrorDialogState(
@@ -37,6 +40,11 @@ data class RetroHubUiState(
     val wifiServerError: String? = null,
     val wifiUploadLogs: List<String> = emptyList(),
     val showControllerDialog: Boolean = false,
+    val showWirelessGamepadDialog: Boolean = false,
+    val wifiGamepadState: WifiGamepadServerState = WifiGamepadServerState(),
+    val usbDevices: List<UsbDeviceDiagnostic> = emptyList(),
+    val inputDiagnostics: List<InputDeviceDiagnostic> = emptyList(),
+    val usbStatusMessage: String? = null,
     val controllerConfig: ControllerConfig = ControllerConfig(),
     val connectedGamepads: List<ConnectedGamepadInfo> = emptyList(),
     val capturingButton: RetroButton? = null,

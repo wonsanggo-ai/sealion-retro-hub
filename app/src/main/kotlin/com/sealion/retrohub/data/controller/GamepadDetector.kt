@@ -3,11 +3,19 @@ package com.sealion.retrohub.data.controller
 import android.content.Context
 import android.hardware.input.InputManager
 import android.view.InputDevice
+import android.view.KeyEvent
 
 data class ConnectedGamepadInfo(
     val deviceId: Int,
     val name: String,
     val playerPort: Int = 0, // 0 = 1P, 1 = 2P, 2 = 3P, 3 = 4P
+)
+
+data class InputDeviceDiagnostic(
+    val deviceId: Int,
+    val name: String,
+    val sourceSummary: String,
+    val isRecognizedGamepad: Boolean,
 )
 
 object GamepadDetector {
@@ -26,12 +34,52 @@ object GamepadDetector {
         }
     }
 
+    fun getInputDiagnostics(context: Context): List<InputDeviceDiagnostic> {
+        val inputManager = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
+            ?: return emptyList()
+
+        return inputManager.inputDeviceIds.toList().mapNotNull { id ->
+            val device = inputManager.getInputDevice(id) ?: return@mapNotNull null
+            if (device.isVirtual) return@mapNotNull null
+            val sources = device.sources
+            val tags = buildList {
+                if ((sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD) add("GAMEPAD")
+                if ((sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) add("JOYSTICK")
+                if ((sources and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD) add("DPAD")
+                if ((sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD) add("KEYBOARD")
+                if ((sources and InputDevice.SOURCE_TOUCHSCREEN) == InputDevice.SOURCE_TOUCHSCREEN) add("TOUCH")
+            }
+            if (tags.isEmpty() || (tags.size == 1 && tags.first() == "TOUCH")) {
+                return@mapNotNull null
+            }
+            InputDeviceDiagnostic(
+                deviceId = id,
+                name = device.name ?: "Input #$id",
+                sourceSummary = tags.joinToString(" · "),
+                isRecognizedGamepad = isRealGamepad(device),
+            )
+        }
+    }
+
     private fun isRealGamepad(device: InputDevice): Boolean {
         if (device.isVirtual) return false
         val sources = device.sources
         val hasGamepad = (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
         val hasJoystick = (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-        return hasGamepad || hasJoystick
+        if (hasGamepad || hasJoystick) return true
+
+        // Fallback for BYD / generic 2.4GHz dongles that report DPAD/KEYBOARD + gamepad buttons
+        val hasDpadOrKey = (sources and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD ||
+            (sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
+        if (hasDpadOrKey && device.isExternal) {
+            val hasGamepadButtons = device.hasKeys(
+                KeyEvent.KEYCODE_BUTTON_A,
+                KeyEvent.KEYCODE_BUTTON_B,
+                KeyEvent.KEYCODE_BUTTON_START,
+            ).any { it }
+            if (hasGamepadButtons) return true
+        }
+        return false
     }
 }
 

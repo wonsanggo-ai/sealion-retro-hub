@@ -8,6 +8,7 @@ import com.sealion.retrohub.data.controller.ControllerSettingsRepository
 import com.sealion.retrohub.data.controller.GamepadDetector
 import com.sealion.retrohub.data.controller.GamepadPortManager
 import com.sealion.retrohub.data.controller.RetroButton
+import com.sealion.retrohub.data.controller.UsbGamepadManager
 import com.sealion.retrohub.data.controller.VirtualPadMode
 import com.sealion.retrohub.data.launcher.LaunchResult
 import com.sealion.retrohub.data.launcher.RetroArchLauncher
@@ -15,6 +16,7 @@ import com.sealion.retrohub.data.model.ConsoleTab
 import com.sealion.retrohub.data.model.RomGame
 import com.sealion.retrohub.data.scanner.BundledRomExtractor
 import com.sealion.retrohub.data.scanner.RomScanner
+import com.sealion.retrohub.data.server.WifiGamepadServer
 import com.sealion.retrohub.data.server.WifiRomUploadServer
 import com.sealion.retrohub.data.updater.ApkDownloadInstaller
 import com.sealion.retrohub.data.updater.ApkInstallResult
@@ -53,6 +55,22 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
     private var hasCheckedUpdateOnStartup = false
 
     init {
+        UsbGamepadManager.ensureInitialized(application)
+        viewModelScope.launch {
+            WifiGamepadServer.state.collect { serverState ->
+                _uiState.update { it.copy(wifiGamepadState = serverState) }
+            }
+        }
+        viewModelScope.launch {
+            UsbGamepadManager.connectedDirectPads.collect {
+                refreshUsbDiagnostics()
+            }
+        }
+        viewModelScope.launch {
+            UsbGamepadManager.lastStatusMessage.collect { msg ->
+                _uiState.update { it.copy(usbStatusMessage = msg) }
+            }
+        }
         syncEnvironmentAndLoad()
     }
 
@@ -120,6 +138,55 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
             )
         }
         refreshRoms(extractBundledFirst = false)
+    }
+
+    fun openWirelessGamepadDialog() {
+        if (!WifiGamepadServer.state.value.isRunning) {
+            WifiGamepadServer.start()
+        }
+        refreshUsbDiagnostics()
+        _uiState.update {
+            it.copy(
+                showSetupDialog = false,
+                showWirelessGamepadDialog = true,
+            )
+        }
+    }
+
+    fun dismissWirelessGamepadDialog() {
+        // Intentionally keep WifiGamepadServer running in background so phones stay connected during gameplay
+        _uiState.update { it.copy(showWirelessGamepadDialog = false) }
+    }
+
+    fun startWifiGamepadServer() {
+        WifiGamepadServer.start()
+    }
+
+    fun stopWifiGamepadServer() {
+        WifiGamepadServer.stop()
+    }
+
+    fun refreshUsbDiagnostics() {
+        val app = getApplication<Application>()
+        val usb = UsbGamepadManager.scanUsbDevices(app)
+        val inputs = GamepadDetector.getInputDiagnostics(app)
+        _uiState.update {
+            it.copy(
+                usbDevices = usb,
+                inputDiagnostics = inputs,
+                connectedGamepads = portManager.syncWithConnected(GamepadDetector.getConnectedGamepads(app)),
+            )
+        }
+    }
+
+    fun connectUsbDevice(deviceId: Int) {
+        UsbGamepadManager.requestPermissionAndConnect(getApplication(), deviceId)
+        refreshUsbDiagnostics()
+    }
+
+    fun disconnectUsbDevice(deviceId: Int) {
+        UsbGamepadManager.disconnectDevice(deviceId)
+        refreshUsbDiagnostics()
     }
 
     override fun onCleared() {

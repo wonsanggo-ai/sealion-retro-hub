@@ -53,6 +53,7 @@ import com.sealion.retrohub.ui.theme.BackgroundDark
 import com.sealion.retrohub.ui.theme.FocusCyan
 import com.sealion.retrohub.ui.theme.FocusCyanSoft
 import com.sealion.retrohub.ui.theme.PrimaryCyan
+import com.sealion.retrohub.ui.theme.SuccessMint
 import com.sealion.retrohub.ui.theme.SurfaceBorder
 import com.sealion.retrohub.ui.theme.SurfaceDark
 import com.sealion.retrohub.ui.theme.SurfaceElevated
@@ -66,9 +67,11 @@ fun ConsoleSideRail(
     countForTab: (ConsoleTab) -> Int,
     isLoading: Boolean,
     hasSetupAlert: Boolean,
+    wirelessPadCount: Int,
     firstTabFocusRequester: FocusRequester,
     onSelectTab: (ConsoleTab) -> Unit,
     onRefresh: () -> Unit,
+    onOpenWirelessGamepad: () -> Unit,
     onOpenWifiUpload: () -> Unit,
     onOpenSetup: () -> Unit,
     modifier: Modifier = Modifier,
@@ -115,6 +118,14 @@ fun ConsoleSideRail(
             HorizontalDivider(color = SurfaceBorder)
             Spacer(modifier = Modifier.height(14.dp))
 
+            WirelessGamepadActionButton(
+                connectedCount = wirelessPadCount,
+                onClick = onOpenWirelessGamepad,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             WifiUploadActionButton(
                 onClick = onOpenWifiUpload,
                 modifier = Modifier.fillMaxWidth(),
@@ -145,9 +156,11 @@ fun ConsoleTopBar(
     countForTab: (ConsoleTab) -> Int,
     isLoading: Boolean,
     hasSetupAlert: Boolean,
+    wirelessPadCount: Int,
     firstTabFocusRequester: FocusRequester,
     onSelectTab: (ConsoleTab) -> Unit,
     onRefresh: () -> Unit,
+    onOpenWirelessGamepad: () -> Unit,
     onOpenWifiUpload: () -> Unit,
     onOpenSetup: () -> Unit,
     modifier: Modifier = Modifier,
@@ -170,6 +183,10 @@ fun ConsoleTopBar(
             ) {
                 BrandHeader()
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WirelessGamepadActionButton(
+                        connectedCount = wirelessPadCount,
+                        onClick = onOpenWirelessGamepad,
+                    )
                     WifiUploadActionButton(
                         onClick = onOpenWifiUpload,
                     )
@@ -505,6 +522,58 @@ fun WifiUploadActionButton(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "Wi-Fi 롬 추가",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (isFocused) BackgroundDark else TextPrimary,
+            )
+        }
+    }
+}
+
+@Composable
+fun WirelessGamepadActionButton(
+    connectedCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(targetValue = if (isFocused) 1.04f else 1f, label = "wpadScale")
+    val hasActive = connectedCount > 0
+    val accent = if (hasActive) SuccessMint else PrimaryCyan
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) FocusCyan else accent,
+        label = "wpadBorder",
+    )
+
+    Surface(
+        color = when {
+            isFocused -> FocusCyan
+            hasActive -> SuccessMint.copy(alpha = 0.16f)
+            else -> SurfaceElevated
+        },
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(if (isFocused) 3.dp else 1.5.dp, borderColor),
+        modifier = modifier
+            .scale(scale)
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .gamepadClickableKeys(onConfirm = onClick)
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SportsEsports,
+                contentDescription = "무선·USB 패드",
+                tint = if (isFocused) BackgroundDark else accent,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (hasActive) "무선·USB 패드 (${connectedCount}P)" else "무선·USB 패드",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = if (isFocused) BackgroundDark else TextPrimary,

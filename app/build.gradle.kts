@@ -20,8 +20,8 @@ android {
         applicationId = "com.sealion.retrohub"
         minSdk = 29
         targetSdk = 33
-        versionCode = 11
-        versionName = "1.6.0"
+        versionCode = 12
+        versionName = "1.7.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -118,6 +118,9 @@ dependencies {
 
     // Built-in Libretro emulator engine (All-in-One, Zero RetroArch dependency)
     implementation(libs.libretrodroid)
+
+    // Pure-Java QR code generator for instant smartphone controller pairing (No GMS)
+    implementation(libs.zxing.core)
 
     // Unit tests
     testImplementation(libs.junit)

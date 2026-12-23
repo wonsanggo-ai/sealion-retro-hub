@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.PhonelinkSetup
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Tune
@@ -60,20 +61,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sealion.retrohub.data.controller.ConnectedGamepadInfo
 import com.sealion.retrohub.data.controller.ControllerConfig
 import com.sealion.retrohub.data.controller.ControllerSettingsRepository
 import com.sealion.retrohub.data.controller.GamepadDetector
 import com.sealion.retrohub.data.controller.GamepadPortManager
+import com.sealion.retrohub.data.controller.InputDeviceDiagnostic
 import com.sealion.retrohub.data.controller.RetroButton
+import com.sealion.retrohub.data.controller.UsbDeviceDiagnostic
+import com.sealion.retrohub.data.controller.UsbGamepadInputListener
+import com.sealion.retrohub.data.controller.UsbGamepadManager
 import com.sealion.retrohub.data.controller.VirtualPadMode
 import com.sealion.retrohub.data.model.ConsoleType
 import com.sealion.retrohub.data.model.RomGame
 import com.sealion.retrohub.data.save.SaveSlotInfo
 import com.sealion.retrohub.data.save.SaveStateManager
 import com.sealion.retrohub.data.scanner.RomStoragePaths
+import com.sealion.retrohub.data.server.RemoteGamepadInputListener
+import com.sealion.retrohub.data.server.WifiGamepadServer
 import com.sealion.retrohub.ui.components.ControllerSettingsDialog
 import com.sealion.retrohub.ui.components.SaveStateDialog
+import com.sealion.retrohub.ui.components.WirelessGamepadDialog
 import com.sealion.retrohub.ui.theme.BackgroundDark
 import com.sealion.retrohub.ui.theme.PrimaryCyan
 import com.sealion.retrohub.ui.theme.SealionRetroHubTheme
@@ -102,10 +111,48 @@ class GamePlayActivity : ComponentActivity() {
     private var connectedGamepads by mutableStateOf<List<ConnectedGamepadInfo>>(emptyList())
     private var manualHideOverride by mutableStateOf<Boolean?>(null)
     private var showControllerDialog by mutableStateOf(false)
+    private var showWirelessDialog by mutableStateOf(false)
     private var showDisplayAdjustPanel by mutableStateOf(false)
     private var showSaveDialog by mutableStateOf(false)
     private var saveSlots by mutableStateOf<List<SaveSlotInfo>>(emptyList())
     private var capturingButton by mutableStateOf<RetroButton?>(null)
+    private var usbDevices by mutableStateOf<List<UsbDeviceDiagnostic>>(emptyList())
+    private var inputDiagnostics by mutableStateOf<List<InputDeviceDiagnostic>>(emptyList())
+
+    private val remoteInputListener = object : RemoteGamepadInputListener {
+        override fun onRemoteKeyEvent(port: Int, keyCode: Int, action: Int) {
+            if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog || showWirelessDialog) return
+            val mapped = controllerConfig.resolveRetroKeyCode(keyCode) ?: keyCode
+            retroView?.sendKeyEvent(action, mapped, port)
+        }
+
+        override fun onRemoteMotionEvent(port: Int, source: Int, x: Float, y: Float) {
+            if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog || showWirelessDialog) return
+            val retroSource = when (source) {
+                WifiGamepadServer.MOTION_SOURCE_DPAD -> GLRetroView.MOTION_SOURCE_DPAD
+                WifiGamepadServer.MOTION_SOURCE_ANALOG_RIGHT -> GLRetroView.MOTION_SOURCE_ANALOG_RIGHT
+                else -> GLRetroView.MOTION_SOURCE_ANALOG_LEFT
+            }
+            retroView?.sendMotionEvent(retroSource, x, y, port)
+        }
+    }
+
+    private val usbDirectInputListener = object : UsbGamepadInputListener {
+        override fun onUsbKeyEvent(port: Int, keyCode: Int, action: Int) {
+            if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog || showWirelessDialog) return
+            val mapped = controllerConfig.resolveRetroKeyCode(keyCode) ?: keyCode
+            retroView?.sendKeyEvent(action, mapped, port)
+        }
+
+        override fun onUsbMotionEvent(port: Int, source: Int, x: Float, y: Float) {
+            if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog || showWirelessDialog) return
+            val retroSource = when (source) {
+                UsbGamepadManager.MOTION_SOURCE_ANALOG_RIGHT -> GLRetroView.MOTION_SOURCE_ANALOG_RIGHT
+                else -> GLRetroView.MOTION_SOURCE_ANALOG_LEFT
+            }
+            retroView?.sendMotionEvent(retroSource, x, y, port)
+        }
+    }
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = refreshConnectedGamepads()
@@ -163,8 +210,15 @@ class GamePlayActivity : ComponentActivity() {
 
         setContent {
             SealionRetroHubTheme {
+                val wifiServerState by WifiGamepadServer.state.collectAsStateWithLifecycle()
+                val usbDirectPads by UsbGamepadManager.connectedDirectPads.collectAsStateWithLifecycle()
+                val usbStatusMessage by UsbGamepadManager.lastStatusMessage.collectAsStateWithLifecycle()
+
+                val totalConnectedPads = connectedGamepads.size +
+                    wifiServerState.connectedClients.size +
+                    usbDirectPads.size
                 val defaultShowPad = when (controllerConfig.virtualPadMode) {
-                    VirtualPadMode.AUTO -> connectedGamepads.isEmpty()
+                    VirtualPadMode.AUTO -> totalConnectedPads == 0
                     VirtualPadMode.ALWAYS_OFF -> false
                     VirtualPadMode.ALWAYS_ON -> true
                 }
@@ -172,8 +226,8 @@ class GamePlayActivity : ComponentActivity() {
                 var showHudExpanded by remember { mutableStateOf(true) }
 
                 // Auto-collapse top HUD bar after 4s so it never blocks the top of the game screen
-                LaunchedEffect(showHudExpanded, showDisplayAdjustPanel, showControllerDialog, showSaveDialog) {
-                    if (showHudExpanded && !showDisplayAdjustPanel && !showControllerDialog && !showSaveDialog) {
+                LaunchedEffect(showHudExpanded, showDisplayAdjustPanel, showControllerDialog, showSaveDialog, showWirelessDialog) {
+                    if (showHudExpanded && !showDisplayAdjustPanel && !showControllerDialog && !showSaveDialog && !showWirelessDialog) {
                         delay(4000)
                         showHudExpanded = false
                     }
@@ -235,9 +289,9 @@ class GamePlayActivity : ComponentActivity() {
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (connectedGamepads.size >= 2) {
+                                    if (totalConnectedPads >= 1) {
                                         Text(
-                                            text = "· ${connectedGamepads.size}P 연결됨",
+                                            text = "· ${totalConnectedPads}P 연결됨",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = Color(0xFF10B981),
                                             fontWeight = FontWeight.Bold,
@@ -269,6 +323,26 @@ class GamePlayActivity : ComponentActivity() {
                                     icon = Icons.Rounded.Gamepad,
                                     label = if (showTouchPad) "패드 숨김" else "패드 표시",
                                     onClick = { manualHideOverride = !showTouchPad },
+                                )
+                                HudActionChip(
+                                    icon = Icons.Rounded.PhonelinkSetup,
+                                    label = if (wifiServerState.connectedClients.isNotEmpty() || usbDirectPads.isNotEmpty()) {
+                                        "무선·USB (${wifiServerState.connectedClients.size + usbDirectPads.size}P)"
+                                    } else {
+                                        "무선·USB 패드"
+                                    },
+                                    tint = if (wifiServerState.connectedClients.isNotEmpty() || usbDirectPads.isNotEmpty()) {
+                                        Color(0xFF10B981)
+                                    } else {
+                                        PrimaryCyan
+                                    },
+                                    onClick = {
+                                        if (!WifiGamepadServer.state.value.isRunning) {
+                                            WifiGamepadServer.start()
+                                        }
+                                        refreshUsbDiagnostics()
+                                        showWirelessDialog = true
+                                    },
                                 )
                                 HudActionChip(
                                     icon = Icons.Rounded.Tune,
@@ -361,6 +435,27 @@ class GamePlayActivity : ComponentActivity() {
                         )
                     }
 
+                    if (showWirelessDialog) {
+                        WirelessGamepadDialog(
+                            serverState = wifiServerState,
+                            usbDevices = usbDevices,
+                            inputDiagnostics = inputDiagnostics,
+                            usbStatusMessage = usbStatusMessage,
+                            onStartWifiServer = { WifiGamepadServer.start() },
+                            onStopWifiServer = { WifiGamepadServer.stop() },
+                            onRefreshUsb = { refreshUsbDiagnostics() },
+                            onConnectUsbDevice = { deviceId ->
+                                UsbGamepadManager.requestPermissionAndConnect(this@GamePlayActivity, deviceId)
+                                refreshUsbDiagnostics()
+                            },
+                            onDisconnectUsbDevice = { deviceId ->
+                                UsbGamepadManager.disconnectDevice(deviceId)
+                                refreshUsbDiagnostics()
+                            },
+                            onDismiss = { showWirelessDialog = false },
+                        )
+                    }
+
                     if (showControllerDialog) {
                         ControllerSettingsDialog(
                             config = controllerConfig,
@@ -397,7 +492,20 @@ class GamePlayActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        UsbGamepadManager.ensureInitialized(this)
+        WifiGamepadServer.inputListener = remoteInputListener
+        UsbGamepadManager.inputListener = usbDirectInputListener
+    }
+
     override fun onPause() {
+        if (WifiGamepadServer.inputListener === remoteInputListener) {
+            WifiGamepadServer.inputListener = null
+        }
+        if (UsbGamepadManager.inputListener === usbDirectInputListener) {
+            UsbGamepadManager.inputListener = null
+        }
         // Automatically save current game state when exiting or parking/switching apps
         performAutoSaveSilently()
         super.onPause()
@@ -412,6 +520,11 @@ class GamePlayActivity : ComponentActivity() {
         connectedGamepads = portManager.syncWithConnected(
             GamepadDetector.getConnectedGamepads(this)
         )
+    }
+
+    private fun refreshUsbDiagnostics() {
+        usbDevices = UsbGamepadManager.scanUsbDevices(this)
+        inputDiagnostics = GamepadDetector.getInputDiagnostics(this)
     }
 
     private fun performAutoSaveSilently() {
@@ -469,7 +582,7 @@ class GamePlayActivity : ComponentActivity() {
             return true
         }
 
-        if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog) {
+        if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog || showWirelessDialog) {
             return super.dispatchKeyEvent(event)
         }
 
@@ -494,7 +607,7 @@ class GamePlayActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog) {
+        if (showControllerDialog || showDisplayAdjustPanel || showSaveDialog || showWirelessDialog) {
             return super.dispatchGenericMotionEvent(event)
         }
         val rv = retroView ?: return super.dispatchGenericMotionEvent(event)
