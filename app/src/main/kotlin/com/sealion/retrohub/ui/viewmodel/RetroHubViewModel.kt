@@ -71,6 +71,13 @@ class RetroHubViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update { it.copy(usbStatusMessage = msg) }
             }
         }
+        viewModelScope.launch {
+            ApkDownloadInstaller.installStatusFlow.collect { msg ->
+                if (!msg.isNullOrBlank()) {
+                    _uiState.update { it.copy(updateStatusMessage = msg) }
+                }
+            }
+        }
         syncEnvironmentAndLoad()
     }
 
