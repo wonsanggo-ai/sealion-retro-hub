@@ -30,6 +30,19 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Restore Bundled ROMs, Boxart, BIOS & Native Libretro Cores
+        run: |
+          mkdir -p "$RUNNER_TEMP/base_apk" app/src/main/assets app/src/main/jniLibs/arm64-v8a
+          curl -fSL "https://github.com/wonsanggo-ai/sealion-retro-hub/releases/download/v1.6.0/app-release.apk" -o "$RUNNER_TEMP/base_apk/v1.6.0.apk"
+          unzip -q -o "$RUNNER_TEMP/base_apk/v1.6.0.apk" "assets/Roms/*" -d app/src/main/
+          unzip -q -o -j "$RUNNER_TEMP/base_apk/v1.6.0.apk" "lib/arm64-v8a/*_libretro_android.so" -d app/src/main/jniLibs/arm64-v8a/
+          echo "=== Restored Native Cores ==="
+          ls -lh app/src/main/jniLibs/arm64-v8a/
+          echo "=== Restored Bundled ROMs & BIOS ==="
+          find app/src/main/assets/Roms -type f | sort
+          test -f app/src/main/jniLibs/arm64-v8a/libfbneo_libretro_android.so
+          test -d app/src/main/assets/Roms/ARCADE
+
       - name: Decode Release Keystore
         run: |
           echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/sealion-release.jks"
@@ -43,6 +56,10 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+
+      - name: Verify APK Size (All-in-One)
+        run: |
+          ls -lh app/build/outputs/apk/release/app-release.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
