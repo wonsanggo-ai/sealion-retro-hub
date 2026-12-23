@@ -61,6 +61,8 @@ object WifiGamepadServer {
     private const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private const val MAX_PLAYERS = 4
     const val DISCOVERY_UDP_PORT = 8099
+    const val DISCOVERY_PROBE_UDP_PORT = 8098
+    const val DISCOVERY_PROBE_MESSAGE = "SEALION_DISCOVER_PROBE"
     const val DISCOVERY_PREFIX = "SEALION_RETRO_HUB:"
     const val DEFAULT_PORT = 8090
     const val MAX_PORT = 8099
@@ -127,20 +129,55 @@ object WifiGamepadServer {
 
         beaconJob = serverScope.launch {
             val payload = "$DISCOVERY_PREFIX$port".toByteArray(StandardCharsets.UTF_8)
-            val broadcastAddr = runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull()
             val udpSocket = runCatching {
                 DatagramSocket().apply { broadcast = true }
             }.getOrNull()
             try {
-                while (isActive && !socket.isClosed && udpSocket != null && broadcastAddr != null) {
-                    runCatching {
-                        val packet = DatagramPacket(payload, payload.size, broadcastAddr, DISCOVERY_UDP_PORT)
-                        udpSocket.send(packet)
+                while (isActive && !socket.isClosed && udpSocket != null) {
+                    // Send to every active Wi-Fi/Hotspot interface's directed broadcast address
+                    // (e.g. 192.168.43.255, 192.168.215.255) PLUS 255.255.255.255 fallback.
+                    // Sending only to 255.255.255.255 often routes out cellular (rmnet) on BYD cars.
+                    val targets = findBroadcastAddresses()
+                    for (targetAddr in targets) {
+                        runCatching {
+                            val packet = DatagramPacket(payload, payload.size, targetAddr, DISCOVERY_UDP_PORT)
+                            udpSocket.send(packet)
+                        }
                     }
                     kotlinx.coroutines.delay(1200)
                 }
             } finally {
                 runCatching { udpSocket?.close() }
+            }
+        }
+
+        // Also listen for direct UDP discovery probes from phones (works even when
+        // client->host broadcast is restricted on some Android hotspots).
+        serverScope.launch {
+            val probeSocket = runCatching {
+                DatagramSocket(DISCOVERY_PROBE_UDP_PORT).apply { reuseAddress = true }
+            }.getOrNull() ?: return@launch
+            val replyPayload = "$DISCOVERY_PREFIX$port".toByteArray(StandardCharsets.UTF_8)
+            val buf = ByteArray(128)
+            try {
+                while (isActive && !socket.isClosed) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    runCatching { probeSocket.receive(packet) }.onFailure { break }
+                    val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
+                    if (msg == DISCOVERY_PROBE_MESSAGE) {
+                        runCatching {
+                            val reply = DatagramPacket(
+                                replyPayload,
+                                replyPayload.size,
+                                packet.address,
+                                packet.port,
+                            )
+                            probeSocket.send(reply)
+                        }
+                    }
+                }
+            } finally {
+                runCatching { probeSocket.close() }
             }
         }
 
@@ -478,25 +515,98 @@ object WifiGamepadServer {
     }
 
     private fun findLocalIpv4Addresses(): List<String> {
-        val result = mutableListOf<String>()
+        val wifiIps = mutableListOf<String>()
+        val otherLanIps = mutableListOf<String>()
         runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
                 if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                if (isExcludedInterface(name)) continue
+                val isWifi = isWifiOrHotspotInterface(name)
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
-                        if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
-                            result += ip
+                        if (isPrivateIpv4(ip)) {
+                            if (isWifi) wifiIps += ip else otherLanIps += ip
                         }
                     }
                 }
             }
         }
-        return result.distinct()
+        // Always prioritize Wi-Fi / Hotspot IPs so BYD cellular/internal interfaces don't pollute QR/URL
+        val prioritized = if (wifiIps.isNotEmpty()) wifiIps else otherLanIps
+        return prioritized.distinct()
+    }
+
+    private fun findBroadcastAddresses(): List<InetAddress> {
+        val targets = linkedSetOf<InetAddress>()
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                if (isExcludedInterface(name)) continue
+                if (!isWifiOrHotspotInterface(name) && !name.startsWith("eth")) continue
+                for (ifaceAddr in iface.interfaceAddresses) {
+                    val addr = ifaceAddr.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (!isPrivateIpv4(ip)) continue
+                        val bcast = ifaceAddr.broadcast
+                        if (bcast != null) {
+                            targets += bcast
+                        } else {
+                            // Fallback /24 directed broadcast
+                            val parts = ip.split(".")
+                            if (parts.size == 4) {
+                                runCatching {
+                                    targets += InetAddress.getByName("${parts[0]}.${parts[1]}.${parts[2]}.255")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        runCatching { targets += InetAddress.getByName("255.255.255.255") }
+        return targets.toList()
+    }
+
+    internal fun isWifiOrHotspotInterface(lowerName: String): Boolean {
+        return lowerName.startsWith("wlan") ||
+            lowerName.startsWith("swlan") ||
+            lowerName.startsWith("ap") ||
+            lowerName.startsWith("softap") ||
+            lowerName.startsWith("wifi") ||
+            lowerName.startsWith("p2p")
+    }
+
+    internal fun isExcludedInterface(lowerName: String): Boolean {
+        return lowerName.startsWith("rmnet") ||
+            lowerName.startsWith("r_rmnet") ||
+            lowerName.startsWith("v4-rmnet") ||
+            lowerName.startsWith("ccmni") ||
+            lowerName.startsWith("pdp") ||
+            lowerName.startsWith("wwan") ||
+            lowerName.startsWith("tun") ||
+            lowerName.startsWith("tap") ||
+            lowerName.startsWith("ppp") ||
+            lowerName.startsWith("dummy") ||
+            lowerName.startsWith("clat") ||
+            lowerName.startsWith("ims") ||
+            lowerName.startsWith("epdg") ||
+            lowerName.startsWith("sit") ||
+            lowerName.startsWith("ip6tnl") ||
+            lowerName == "lo"
+    }
+
+    internal fun isPrivateIpv4(ip: String): Boolean {
+        return ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")
     }
 
     private val CONTROLLER_WEB_HTML = """

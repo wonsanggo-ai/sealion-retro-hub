@@ -28,6 +28,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
@@ -336,21 +337,36 @@ class WifiGamepadClient {
 
     /**
      * Automatically finds the BYD Sealion 7 WifiGamepadServer on the current hotspot/Wi-Fi
-     * using BOTH UDP broadcast discovery and fast parallel /24 subnet probing.
+     * using:
+     *  0) Fast ping of last known car IP (instant reconnect when IP hasn't changed)
+     *  1) Active UDP probe sent to Wi-Fi/Hotspot directed broadcast addresses
+     *  2) Passive UDP beacon listen
+     *  3) Fast parallel /24 subnet probing (strictly on Wi-Fi/Hotspot interfaces, never cellular)
      */
-    suspend fun discoverCarServer(): DiscoveredCarServer? = withContext(Dispatchers.IO) {
+    suspend fun discoverCarServer(preferredAddress: String? = null): DiscoveredCarServer? = withContext(Dispatchers.IO) {
         _state.update { it.copy(isDiscovering = true, statusMessage = "같은 Wi-Fi / 핫스팟에서 씨라이언 7 자동 검색 중...") }
         try {
             val localIps = findLocalIpv4Addresses()
 
-            // 1) Quick UDP beacon listen (2.2s) - fastest path, the car broadcasts its real port
-            val udpHit = listenForUdpBeacon(timeoutMs = 2200, localIps = localIps)
+            // 0) Fast-path: verify last paired address first (~10ms on LAN)
+            if (!preferredAddress.isNullOrBlank()) {
+                val parsed = parseHostPort(preferredAddress)
+                if (parsed != null && parsed.first !in localIps && parsed.first != "127.0.0.1") {
+                    if (probePingEndpoint(parsed.first, parsed.second)) {
+                        return@withContext DiscoveredCarServer(host = parsed.first, port = parsed.second)
+                    }
+                }
+            }
+
+            // 1) Active UDP probe to Wi-Fi/Hotspot broadcast addresses (instant unicast reply from car)
+            val probeHit = sendActiveUdpProbe(timeoutMs = 1200, localIps = localIps)
+            if (probeHit != null) return@withContext probeHit
+
+            // 2) Passive UDP beacon listen (1.6s) - car broadcasts its real port every 1.2s
+            val udpHit = listenForUdpBeacon(timeoutMs = 1600, localIps = localIps)
             if (udpHit != null) return@withContext udpHit
 
-            // 2) Parallel /24 subnet scan.
-            //    IMPORTANT: the car server may bind any port in 8090..8099 (it picks the first free one),
-            //    so probing only 8090 silently missed every server that fell back to 8091+.
-            //    Scan DEFAULT_PORT first for speed, then fallback to 8091..MAX_PORT, returning immediately on first hit.
+            // 3) Parallel /24 subnet scan strictly on Wi-Fi/Hotspot subnets (never cellular rmnet).
             val subnets = findLocalSubnets()
             for (prefix in subnets) {
                 val foundDefault = scanSubnetForPorts(prefix, listOf(WifiGamepadServer.DEFAULT_PORT), localIps)
@@ -365,6 +381,91 @@ class WifiGamepadClient {
         } finally {
             _state.update { it.copy(isDiscovering = false) }
         }
+    }
+
+    private fun parseHostPort(raw: String): Pair<String, Int>? {
+        val cleaned = raw.trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore("/")
+        val parts = cleaned.split(":")
+        val host = parts.getOrNull(0)?.trim().orEmpty()
+        if (host.isBlank()) return null
+        val port = parts.getOrNull(1)?.toIntOrNull() ?: WifiGamepadServer.DEFAULT_PORT
+        return host to port.coerceIn(1, 65535)
+    }
+
+    private fun sendActiveUdpProbe(timeoutMs: Int, localIps: Set<String>): DiscoveredCarServer? {
+        var sock: DatagramSocket? = null
+        try {
+            sock = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = timeoutMs
+            }
+            val payload = WifiGamepadServer.DISCOVERY_PROBE_MESSAGE.toByteArray(StandardCharsets.UTF_8)
+            val bcastTargets = findWifiBroadcastAddresses()
+            for (addr in bcastTargets) {
+                runCatching {
+                    val pkt = DatagramPacket(payload, payload.size, addr, WifiGamepadServer.DISCOVERY_PROBE_UDP_PORT)
+                    sock.send(pkt)
+                }
+            }
+            val deadline = System.currentTimeMillis() + timeoutMs
+            val buf = ByteArray(256)
+            while (true) {
+                val remaining = (deadline - System.currentTimeMillis()).toInt()
+                if (remaining <= 0) return null
+                sock.soTimeout = remaining
+                val packet = DatagramPacket(buf, buf.size)
+                sock.receive(packet)
+                val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
+                if (msg.startsWith(WifiGamepadServer.DISCOVERY_PREFIX)) {
+                    val host = packet.address.hostAddress ?: continue
+                    if (host in localIps || host == "127.0.0.1") continue
+                    val port = msg.removePrefix(WifiGamepadServer.DISCOVERY_PREFIX).toIntOrNull()
+                        ?: WifiGamepadServer.DEFAULT_PORT
+                    return DiscoveredCarServer(host = host, port = port)
+                }
+            }
+        } catch (_: Exception) {
+            return null
+        } finally {
+            runCatching { sock?.close() }
+        }
+    }
+
+    private fun findWifiBroadcastAddresses(): List<InetAddress> {
+        val targets = linkedSetOf<InetAddress>()
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                if (WifiGamepadServer.isExcludedInterface(name)) continue
+                if (!WifiGamepadServer.isWifiOrHotspotInterface(name) && !name.startsWith("eth")) continue
+                for (ifaceAddr in iface.interfaceAddresses) {
+                    val addr = ifaceAddr.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (!WifiGamepadServer.isPrivateIpv4(ip)) continue
+                        val bcast = ifaceAddr.broadcast
+                        if (bcast != null) {
+                            targets += bcast
+                        } else {
+                            val parts = ip.split(".")
+                            if (parts.size == 4) {
+                                runCatching {
+                                    targets += InetAddress.getByName("${parts[0]}.${parts[1]}.${parts[2]}.255")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        runCatching { targets += InetAddress.getByName("255.255.255.255") }
+        return targets.toList()
     }
 
     private fun listenForUdpBeacon(timeoutMs: Int, localIps: Set<String>): DiscoveredCarServer? {
@@ -429,12 +530,12 @@ class WifiGamepadClient {
         result
     }
 
-    private fun probePingEndpoint(ip: String, port: Int): Boolean {
+    fun probePingEndpoint(ip: String, port: Int): Boolean {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL("http://$ip:$port/ping").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 220
-                readTimeout = 250
+                connectTimeout = 350
+                readTimeout = 350
                 requestMethod = "GET"
             }
             if (conn.responseCode == 200) {
@@ -451,28 +552,36 @@ class WifiGamepadClient {
     }
 
     private fun findLocalSubnets(): List<String> {
-        val prefixes = linkedSetOf<String>()
+        val wifiPrefixes = linkedSetOf<String>()
+        val otherLanPrefixes = linkedSetOf<String>()
         runCatching {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
             while (ifaces.hasMoreElements()) {
                 val iface = ifaces.nextElement()
                 if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                if (WifiGamepadServer.isExcludedInterface(name)) continue
+                val isWifi = WifiGamepadServer.isWifiOrHotspotInterface(name)
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
                         val parts = ip.split(".")
-                        if (parts.size == 4 && (ip.startsWith("192.168.") || ip.startsWith("172.") || ip.startsWith("10."))) {
-                            prefixes += "${parts[0]}.${parts[1]}.${parts[2]}"
+                        if (parts.size == 4 && WifiGamepadServer.isPrivateIpv4(ip)) {
+                            val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
+                            if (isWifi) wifiPrefixes += prefix else otherLanPrefixes += prefix
                         }
                     }
                 }
             }
         }
+        val combined = linkedSetOf<String>()
+        combined.addAll(wifiPrefixes)
+        combined.addAll(otherLanPrefixes)
         // Always include standard Android hotspot subnet as fallback
-        prefixes += "192.168.43"
-        return prefixes.toList()
+        combined += "192.168.43"
+        return combined.toList()
     }
 
     private fun findLocalIpv4Addresses(): Set<String> {

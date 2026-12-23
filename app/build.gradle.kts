@@ -20,8 +20,8 @@ android {
         applicationId = "com.sealion.retrohub"
         minSdk = 29
         targetSdk = 33
-        versionCode = 16
-        versionName = "1.7.4"
+        versionCode = 17
+        versionName = "1.8.0"
 
         ndk {
             abiFilters += "arm64-v8a"

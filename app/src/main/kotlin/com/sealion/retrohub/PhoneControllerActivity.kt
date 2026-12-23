@@ -1,18 +1,24 @@
 package com.sealion.retrohub
 
+import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.input.InputManager
+import android.os.Build
 import android.os.Bundle
-import android.view.InputDevice
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +26,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -30,8 +35,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PhonelinkLock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,23 +48,29 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sealion.retrohub.data.controller.ConnectedGamepadInfo
 import com.sealion.retrohub.data.controller.ControllerSettingsRepository
+import com.sealion.retrohub.data.controller.GamepadBridgeAccessibilityService
 import com.sealion.retrohub.data.controller.GamepadDetector
-import com.sealion.retrohub.data.server.WifiGamepadClient
+import com.sealion.retrohub.data.controller.GamepadKeyNormalizer
+import com.sealion.retrohub.data.server.PhoneBridgeManager
+import com.sealion.retrohub.data.server.PhoneBridgeService
 import com.sealion.retrohub.data.server.WifiGamepadServer
 import com.sealion.retrohub.ui.theme.BackgroundDark
 import com.sealion.retrohub.ui.theme.ErrorCoral
@@ -70,26 +84,27 @@ import com.sealion.retrohub.ui.theme.SurfaceDark
 import com.sealion.retrohub.ui.theme.SurfaceElevated
 import com.sealion.retrohub.ui.theme.TextPrimary
 import com.sealion.retrohub.ui.theme.TextSecondary
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
  * Native Android Smartphone Controller Bridge Activity.
  *
- * Install Sealion Retro Hub on your Android phone, pair any Bluetooth/USB controller to the phone,
- * and open this screen. All gamepad KeyEvents & MotionEvents are captured natively (never triggering
- * Android system navigation or Back) and streamed over local WebSocket to BYD Sealion 7 at ~5ms latency.
+ * Supports two seamless usage styles:
+ *  1) Daily Phone (Background Bridge Mode): Uses PhoneBridgeService + AccessibilityService
+ *     so pairing stays alive continuously and gamepad buttons forward to BYD Sealion 7 even
+ *     while using KakaoTalk/YouTube or with the screen off.
+ *  2) Spare Phone / Analog-Stick Mode (OLED Black-Screen Lock): Dims the display to pure black
+ *     with minimal brightness while capturing 100% of KeyEvents + MotionEvents (analog sticks & HAT D-pad).
  */
 class PhoneControllerActivity : ComponentActivity() {
 
-    private val client = WifiGamepadClient()
     private var inputManager: InputManager? = null
 
     private var connectedPads by mutableStateOf<List<ConnectedGamepadInfo>>(emptyList())
     private var carAddressInput by mutableStateOf("")
     private var stickToDpad by mutableStateOf(true)
-    private var lastPressedLabel by mutableStateOf("컨트롤러 버튼을 눌러 테스트해 보세요")
-    private var isEditingAddress by mutableStateOf(false)
+    private var isBlackScreenMode by mutableStateOf(false)
+    private var isAccessibilityEnabledInSettings by mutableStateOf(false)
 
     private val hatState = mutableMapOf(
         KeyEvent.KEYCODE_DPAD_UP to false,
@@ -99,6 +114,13 @@ class PhoneControllerActivity : ComponentActivity() {
     )
     private var prevL2 = false
     private var prevR2 = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        // Start foreground service regardless; notification simply becomes visible when granted.
+        PhoneBridgeService.start(this)
+    }
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = refreshPads()
@@ -110,8 +132,11 @@ class PhoneControllerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        carAddressInput = prefs.getString(KEY_LAST_CAR_ADDR, "").orEmpty()
+        // Never run the car server on the smartphone acting as a controller client.
+        WifiGamepadServer.stop()
+
+        PhoneBridgeManager.init(this)
+        carAddressInput = PhoneBridgeManager.sessionState.value.savedCarAddress
 
         inputManager = getSystemService(Context.INPUT_SERVICE) as? InputManager
         refreshPads()
@@ -119,344 +144,494 @@ class PhoneControllerActivity : ComponentActivity() {
 
         setContent {
             SealionRetroHubTheme {
-                val bridgeState by client.state.collectAsStateWithLifecycle()
-                val uiScope = rememberCoroutineScope()
+                val bridgeState by PhoneBridgeManager.client.state.collectAsStateWithLifecycle()
+                val sessionState by PhoneBridgeManager.sessionState.collectAsStateWithLifecycle()
 
-                // Auto-discover BYD Sealion 7 immediately on open
+                // Keep text box synced when auto-discovery finds a new car address
+                LaunchedEffect(sessionState.savedCarAddress) {
+                    if (!PhoneBridgeManager.isEditingAddress && sessionState.savedCarAddress.isNotBlank()) {
+                        carAddressInput = sessionState.savedCarAddress
+                    }
+                }
+
+                // Start persistent auto-discovery + auto-reconnect on open
                 LaunchedEffect(Unit) {
-                    val discovered = client.discoverCarServer()
-                    if (discovered != null) {
-                        carAddressInput = discovered.addressText
-                        saveLastAddress(discovered.addressText)
-                        client.connect(discovered.host, discovered.port)
-                    } else if (carAddressInput.isNotBlank()) {
-                        connectFromAddressText(carAddressInput)
-                    }
+                    PhoneBridgeManager.startAutoDiscoveryAndConnect()
                 }
 
-                // Auto-retry: if the connection drops or the first attempt failed,
-                // keep retrying (re-discovering first) so the phone reconnects on its own
-                // instead of leaving the user stuck at "연결 실패".
-                LaunchedEffect(bridgeState.isConnected) {
-                    if (bridgeState.isConnected) return@LaunchedEffect
-                    while (true) {
-                        kotlinx.coroutines.delay(4000)
-                        if (isEditingAddress || client.state.value.isConnected || client.state.value.isConnecting) {
-                            continue
-                        }
-                        val discovered = client.discoverCarServer()
-                        if (discovered != null) {
-                            carAddressInput = discovered.addressText
-                            saveLastAddress(discovered.addressText)
-                            client.connect(discovered.host, discovered.port)
-                        } else if (carAddressInput.isNotBlank()) {
-                            connectFromAddressText(carAddressInput)
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(BackgroundDark)
-                        .safeDrawingPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    // Header
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                if (isBlackScreenMode) {
+                    BlackScreenLockOverlay(
+                        isConnected = bridgeState.isConnected,
+                        targetAddress = bridgeState.targetAddress,
+                        playerPort = bridgeState.playerPort,
+                        pingMs = bridgeState.pingMs,
+                        onUnlock = { setBlackScreen(false) },
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(BackgroundDark)
+                            .safeDrawingPadding()
+                            .verticalScroll(rememberScrollState())
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
+                        // Header
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .background(FocusCyanSoft, RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SportsEsports,
-                                    contentDescription = null,
-                                    tint = PrimaryCyan,
-                                    modifier = Modifier.size(24.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .background(FocusCyanSoft, RoundedCornerShape(12.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SportsEsports,
+                                        contentDescription = null,
+                                        tint = PrimaryCyan,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "스마트폰 네이티브 패드 모드",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "8BitDo · M9-HD → 씨라이언 7 자동 페어링 중계",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextSecondary,
+                                    )
+                                }
                             }
-                            Column {
+
+                            Surface(
+                                color = SurfaceElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, SurfaceBorder),
+                                modifier = Modifier.clickable {
+                                    if (sessionState.isBackgroundModeEnabled) {
+                                        // Keep background bridge running and simply return to home/previous screen
+                                        moveTaskToBack(true)
+                                    } else {
+                                        finish()
+                                    }
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "닫기",
+                                        tint = ErrorCoral,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = if (sessionState.isBackgroundModeEnabled) "숨기기" else "나가기",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = TextPrimary,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Connection Status Card
+                        Surface(
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                1.5.dp,
+                                if (bridgeState.isConnected) SuccessMint else PrimaryCyan,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(11.dp)
+                                                .background(
+                                                    if (bridgeState.isConnected) SuccessMint else Color(0xFFFFA726),
+                                                    CircleShape,
+                                                ),
+                                        )
+                                        Text(
+                                            text = bridgeState.statusMessage,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = if (bridgeState.isConnected) SuccessMint else TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    if (bridgeState.isDiscovering || bridgeState.isConnecting) {
+                                        CircularProgressIndicator(
+                                            color = PrimaryCyan,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    } else if (bridgeState.pingMs != null) {
+                                        Text(
+                                            text = "${bridgeState.pingMs}ms",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = PrimaryCyan,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+
+                                // Car IP + Auto-discover + Connect
+                                OutlinedTextField(
+                                    value = carAddressInput,
+                                    onValueChange = {
+                                        PhoneBridgeManager.isEditingAddress = true
+                                        carAddressInput = it
+                                    },
+                                    label = { Text("씨라이언 7 주소 (자동 검색됨 · 예: 192.168.43.128:8090)") },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = PrimaryCyan,
+                                        unfocusedBorderColor = SurfaceBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                        focusedLabelColor = PrimaryCyan,
+                                        unfocusedLabelColor = TextSecondary,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    ActionChipButton(
+                                        label = "차량 자동 찾기",
+                                        icon = Icons.Rounded.Search,
+                                        accent = PrimaryCyan,
+                                        onClick = {
+                                            PhoneBridgeManager.isEditingAddress = false
+                                            PhoneBridgeManager.triggerManualDiscovery { addr ->
+                                                carAddressInput = addr
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    ActionChipButton(
+                                        label = if (bridgeState.isConnected) "다시 연결" else "수동 연결",
+                                        icon = Icons.Rounded.Link,
+                                        accent = SuccessMint,
+                                        onClick = {
+                                            PhoneBridgeManager.isEditingAddress = false
+                                            PhoneBridgeManager.connectFromAddressText(carAddressInput)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Background Persistent Bridge & OLED Black-Screen Card
+                        val a11yActive = sessionState.isAccessibilityServiceRunning || isAccessibilityEnabledInSettings
+                        Surface(
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                1.5.dp,
+                                if (sessionState.isBackgroundModeEnabled) SuccessMint else SurfaceBorder,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
                                 Text(
-                                    text = "스마트폰 네이티브 패드 모드",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = TextPrimary,
+                                    text = "백그라운드 유지 · 화면 절전 모드",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = PrimaryCyan,
                                     fontWeight = FontWeight.Bold,
                                 )
+
+                                // Background persistent connection toggle
+                                Surface(
+                                    color = BackgroundDark,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (sessionState.isBackgroundModeEnabled) SuccessMint else SurfaceBorder,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "백그라운드 페어링 지속 (다른 앱 사용 가능)",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = TextPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = if (sessionState.isBackgroundModeEnabled) {
+                                                    "앱을 내려도 차량 연결이 자동 유지·재연결됩니다."
+                                                } else {
+                                                    "켜면 홈으로 나가 다른 앱을 쓰거나 화면을 꺼도 연결이 유지됩니다."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextSecondary,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Switch(
+                                            checked = sessionState.isBackgroundModeEnabled,
+                                            onCheckedChange = { enable ->
+                                                if (enable) {
+                                                    enableBackgroundService()
+                                                } else {
+                                                    PhoneBridgeService.stop(this@PhoneControllerActivity)
+                                                    PhoneBridgeManager.setBackgroundModeEnabled(false)
+                                                }
+                                            },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = BackgroundDark,
+                                                checkedTrackColor = SuccessMint,
+                                            ),
+                                        )
+                                    }
+                                }
+
+                                // Accessibility Service status & one-tap setup button
+                                Surface(
+                                    color = if (a11yActive) SuccessMint.copy(alpha = 0.12f) else BackgroundDark,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (a11yActive) SuccessMint else Color(0xFFFFA726),
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AccessibilityNew,
+                                                contentDescription = null,
+                                                tint = if (a11yActive) SuccessMint else Color(0xFFFFA726),
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                            Text(
+                                                text = if (a11yActive) {
+                                                    "접근성 백그라운드 키 중계: 활성됨"
+                                                } else {
+                                                    "접근성 백그라운드 키 중계: 꺼짐 (다른 앱 사용 시 켜기)"
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = if (a11yActive) SuccessMint else TextPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        Text(
+                                            text = if (a11yActive) {
+                                                "이제 홈으로 나가 카톡·유튜브를 쓰셔도 게임패드 버튼이 다른 앱을 건드리지 않고 씨라이언 7로만 전송됩니다."
+                                            } else {
+                                                "설정 → 설치된 앱 → '씨라이언 7 무선 패드 백그라운드 중계'를 켜면 폰으로 다른 앱을 쓰면서 패드를 중계할 수 있습니다."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                        )
+                                        if (!a11yActive) {
+                                            ActionChipButton(
+                                                label = "접근성 설정 열기",
+                                                icon = Icons.Rounded.AccessibilityNew,
+                                                accent = Color(0xFFFFA726),
+                                                onClick = { openAccessibilitySettings() },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // OLED Black-screen power saving lock mode (great for spare phone / analog sticks)
+                                ActionChipButton(
+                                    label = "OLED 절전 블랙스크린 모드 (공폰 · 스틱 추천)",
+                                    icon = Icons.Rounded.DarkMode,
+                                    accent = PrimaryCyan,
+                                    onClick = { setBlackScreen(true) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                                 Text(
-                                    text = "폰 블루투스 패드 → 씨라이언 7 직결 중계",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    text = "※ 블랙스크린 모드는 화면을 완전히 어둡게 잠그고 아날로그 스틱·모든 버튼을 100% 중계합니다. 차에 공폰을 두고 쓰거나 스틱 게임에 최적입니다.",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
                                 )
                             }
                         }
 
+                        // Player Port & Stick-to-Dpad Options
                         Surface(
-                            color = SurfaceElevated,
-                            shape = RoundedCornerShape(12.dp),
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(16.dp),
                             border = BorderStroke(1.dp, SurfaceBorder),
-                            modifier = Modifier.clickable { finish() },
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "나가기",
-                                    tint = ErrorCoral,
-                                    modifier = Modifier.size(18.dp),
-                                )
                                 Text(
-                                    text = "나가기",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = TextPrimary,
+                                    text = "플레이어 번호 선택",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = PrimaryCyan,
+                                    fontWeight = FontWeight.Bold,
                                 )
-                            }
-                        }
-                    }
-
-                    // Connection Status Card
-                    Surface(
-                        color = SurfaceDark,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(
-                            1.5.dp,
-                            if (bridgeState.isConnected) SuccessMint else PrimaryCyan,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(11.dp)
-                                            .background(
-                                                if (bridgeState.isConnected) SuccessMint else Color(0xFFFFA726),
-                                                CircleShape,
-                                            ),
-                                    )
-                                    Text(
-                                        text = bridgeState.statusMessage,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = if (bridgeState.isConnected) SuccessMint else TextPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                                if (bridgeState.isDiscovering || bridgeState.isConnecting) {
-                                    CircularProgressIndicator(
-                                        color = PrimaryCyan,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                } else if (bridgeState.pingMs != null) {
-                                    Text(
-                                        text = "${bridgeState.pingMs}ms",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = PrimaryCyan,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-
-                            // Car IP + Auto-discover + Connect
-                            OutlinedTextField(
-                                value = carAddressInput,
-                                onValueChange = {
-                                    isEditingAddress = true
-                                    carAddressInput = it
-                                },
-                                label = { Text("씨라이언 7 주소 (예: 192.168.43.128:8090)") },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = PrimaryCyan,
-                                    unfocusedBorderColor = SurfaceBorder,
-                                    focusedTextColor = TextPrimary,
-                                    unfocusedTextColor = TextPrimary,
-                                    focusedLabelColor = PrimaryCyan,
-                                    unfocusedLabelColor = TextSecondary,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                ActionChipButton(
-                                    label = "차량 자동 찾기",
-                                    icon = Icons.Rounded.Search,
-                                    accent = PrimaryCyan,
-                                    onClick = {
-                                        isEditingAddress = false
-                                        uiScope.launch {
-                                            val found = client.discoverCarServer()
-                                            if (found != null) {
-                                                carAddressInput = found.addressText
-                                                saveLastAddress(found.addressText)
-                                                client.connect(found.host, found.port)
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                ActionChipButton(
-                                    label = if (bridgeState.isConnected) "다시 연결" else "수동 연결",
-                                    icon = Icons.Rounded.Link,
-                                    accent = SuccessMint,
-                                    onClick = {
-                                        isEditingAddress = false
-                                        saveLastAddress(carAddressInput)
-                                        connectFromAddressText(carAddressInput)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-
-                    // Player Port & Stick-to-Dpad Options
-                    Surface(
-                        color = SurfaceDark,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, SurfaceBorder),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "플레이어 번호 선택",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = PrimaryCyan,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                (0..3).forEach { port ->
-                                    val selected = bridgeState.playerPort == port
-                                    Surface(
-                                        color = if (selected) PrimaryCyan else BackgroundDark,
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.dp, if (selected) PrimaryCyan else SurfaceBorder),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable { client.setPlayerPort(port) },
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.padding(vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
+                                    (0..3).forEach { port ->
+                                        val selected = bridgeState.playerPort == port
+                                        Surface(
+                                            color = if (selected) PrimaryCyan else BackgroundDark,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, if (selected) PrimaryCyan else SurfaceBorder),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { PhoneBridgeManager.client.setPlayerPort(port) },
                                         ) {
-                                            Text(
-                                                text = "${port + 1}P",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = if (selected) BackgroundDark else TextPrimary,
-                                                fontWeight = FontWeight.Bold,
-                                            )
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 10.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "${port + 1}P",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = if (selected) BackgroundDark else TextPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            Surface(
-                                color = if (stickToDpad) FocusCyanSoft else BackgroundDark,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, if (stickToDpad) PrimaryCyan else SurfaceBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { stickToDpad = !stickToDpad },
-                            ) {
-                                Text(
-                                    text = if (stickToDpad) {
-                                        "왼쪽 아날로그 스틱 → 십자키 자동 변환: ON"
-                                    } else {
-                                        "왼쪽 아날로그 스틱 → 십자키 자동 변환: OFF"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(12.dp),
-                                )
+                                Surface(
+                                    color = if (stickToDpad) FocusCyanSoft else BackgroundDark,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, if (stickToDpad) PrimaryCyan else SurfaceBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { stickToDpad = !stickToDpad },
+                                ) {
+                                    Text(
+                                        text = if (stickToDpad) {
+                                            "왼쪽 아날로그 스틱 → 십자키 자동 변환: ON"
+                                        } else {
+                                            "왼쪽 아날로그 스틱 → 십자키 자동 변환: OFF"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    // Paired Physical Gamepad Live Status
-                    Surface(
-                        color = SurfaceDark,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (connectedPads.isNotEmpty()) SuccessMint else SurfaceBorder,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        // Paired Physical Gamepad Status (Live input display is OFF by default)
+                        Surface(
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (connectedPads.isNotEmpty()) SuccessMint else SurfaceBorder,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = if (connectedPads.isNotEmpty()) {
-                                    "🎮 페어링된 컨트롤러 감지됨 (${connectedPads.size}개)"
-                                } else {
-                                    "🎮 스마트폰에 블루투스 컨트롤러를 연결해 주세요"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (connectedPads.isNotEmpty()) SuccessMint else TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            connectedPads.forEach { pad ->
-                                Text(
-                                    text = "• ${pad.name}",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = TextPrimary,
-                                )
-                            }
-                            Surface(
-                                color = BackgroundDark,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, SurfaceBorder),
-                                modifier = Modifier.fillMaxWidth(),
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "실시간 입력: $lastPressedLabel",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = FocusCyan,
+                                    text = if (connectedPads.isNotEmpty()) {
+                                        "🎮 페어링된 컨트롤러 감지됨 (${connectedPads.size}개)"
+                                    } else {
+                                        "🎮 스마트폰에 블루투스 컨트롤러를 연결해 주세요"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (connectedPads.isNotEmpty()) SuccessMint else TextPrimary,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(12.dp),
                                 )
+                                connectedPads.forEach { pad ->
+                                    Text(
+                                        text = "• ${pad.name}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = TextPrimary,
+                                    )
+                                }
+
+                                // Optional live input indicator toggle (OFF by default to keep screen clean)
+                                Surface(
+                                    color = BackgroundDark,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, SurfaceBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            PhoneBridgeManager.setShowLiveInput(!sessionState.showLiveInput)
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (sessionState.showLiveInput) {
+                                                "실시간 입력 표시: ${sessionState.lastPressedLabel}"
+                                            } else {
+                                                "실시간 키 입력 표시: OFF (탭하여 테스트 켜기)"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (sessionState.showLiveInput) FocusCyan else TextSecondary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
                             }
-                            Text(
-                                text = "※ 이 화면이 켜져 있는 동안 컨트롤러 버튼은 스마트폰을 조작하지 않고 씨라이언 7로만 전송됩니다.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                            )
                         }
                     }
                 }
@@ -464,10 +639,64 @@ class PhoneControllerActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        PhoneBridgeManager.isActivityInForeground = true
+        isAccessibilityEnabledInSettings = isAccessibilityServiceEnabled()
+        refreshPads()
+        PhoneBridgeManager.ensureAutoReconnectLoop()
+    }
+
+    override fun onPause() {
+        PhoneBridgeManager.isActivityInForeground = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        PhoneBridgeManager.isActivityInForeground = false
         inputManager?.unregisterInputDeviceListener(inputDeviceListener)
-        client.disconnect()
+        // Keep the connection alive if Background Bridge Mode is active!
+        if (!PhoneBridgeManager.sessionState.value.isBackgroundModeEnabled) {
+            PhoneBridgeManager.stopSession()
+        }
         super.onDestroy()
+    }
+
+    private fun enableBackgroundService() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        PhoneBridgeService.start(this)
+    }
+
+    private fun openAccessibilitySettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+    }
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        val expected = ComponentName(this, GamepadBridgeAccessibilityService::class.java)
+            .flattenToString()
+        val enabledServices = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ).orEmpty()
+        return enabledServices.split(':').any { it.equals(expected, ignoreCase = true) }
+    }
+
+    private fun setBlackScreen(enabled: Boolean) {
+        isBlackScreenMode = enabled
+        val params = window.attributes
+        params.screenBrightness = if (enabled) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = params
     }
 
     private fun refreshPads() {
@@ -475,57 +704,16 @@ class PhoneControllerActivity : ComponentActivity() {
         connectedPads = pads
         val firstName = pads.firstOrNull()?.name
         if (!firstName.isNullOrBlank()) {
-            client.updateGamepadName(firstName)
+            PhoneBridgeManager.client.updateGamepadName(firstName)
         }
-    }
-
-    private fun saveLastAddress(addr: String) {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_LAST_CAR_ADDR, addr.trim())
-            .apply()
-    }
-
-    private fun connectFromAddressText(raw: String) {
-        val cleaned = raw.trim()
-            .removePrefix("http://")
-            .removePrefix("https://")
-            .substringBefore("/")
-        val parts = cleaned.split(":")
-        val host = parts.getOrNull(0)?.trim().orEmpty()
-        val port = parts.getOrNull(1)?.toIntOrNull() ?: 8090
-        client.connect(host, port)
-    }
-
-    private fun isFromExternalController(device: InputDevice?): Boolean {
-        if (device == null || device.isVirtual) return false
-        val src = device.sources
-        if ((src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD) return true
-        if ((src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) return true
-        if ((src and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD) return true
-
-        // Many Bluetooth controllers (8BitDo, Sony, generic HID pads) enumerate as
-        // SOURCE_KEYBOARD-only on Android. They still expose gamepad buttons via hasKeys(),
-        // so treat those as controllers too - otherwise their key events leak to the phone UI
-        // and the bridge never forwards anything.
-        if (!device.isExternal) return false
-        return device.hasKeys(
-            KeyEvent.KEYCODE_BUTTON_A,
-            KeyEvent.KEYCODE_BUTTON_B,
-            KeyEvent.KEYCODE_BUTTON_X,
-            KeyEvent.KEYCODE_BUTTON_Y,
-            KeyEvent.KEYCODE_BUTTON_START,
-            KeyEvent.KEYCODE_BUTTON_SELECT,
-            KeyEvent.KEYCODE_BUTTON_1,
-        ).any { it }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
-        val fromController = isFromExternalController(event.device)
+        val fromController = GamepadKeyNormalizer.isFromExternalController(event.device)
 
         // Never intercept soft keyboard typing while user is editing the IP text box
-        if (isEditingAddress && !fromController) {
+        if (PhoneBridgeManager.isEditingAddress && !fromController) {
             return super.dispatchKeyEvent(event)
         }
 
@@ -534,19 +722,21 @@ class PhoneControllerActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        val normalizedCode = normalizeGamepadKeyCode(code, fromController)
+        val normalizedCode = GamepadKeyNormalizer.normalizeGamepadKeyCode(code, fromController)
         if (normalizedCode != null) {
             if (event.repeatCount == 0) {
                 val isDown = event.action == KeyEvent.ACTION_DOWN
-                client.sendKey(normalizedCode, isDown)
+                PhoneBridgeManager.sendKey(normalizedCode, isDown)
                 if (isDown) {
-                    lastPressedLabel = "${ControllerSettingsRepository.formatKeyCodeName(normalizedCode)} 눌림"
+                    PhoneBridgeManager.recordPressedLabel(
+                        "${ControllerSettingsRepository.formatKeyCodeName(normalizedCode)} 눌림",
+                    )
                 }
             }
             return true // Consumed: prevents Android from navigating the phone or pressing Back!
         }
 
-        // If any other unknown button came from an external gamepad, still consume it so it never manipulates the phone
+        // If any other unknown button came from an external gamepad, still consume it
         if (fromController) {
             return true
         }
@@ -555,7 +745,7 @@ class PhoneControllerActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (!isFromExternalController(event.device)) {
+        if (!GamepadKeyNormalizer.isFromExternalController(event.device)) {
             return super.dispatchGenericMotionEvent(event)
         }
 
@@ -564,8 +754,6 @@ class PhoneControllerActivity : ComponentActivity() {
         val lx = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_X))
         val ly = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_Y))
 
-        // Right stick: modern pads report AXIS_RX/AXIS_RY, older ones use AXIS_Z/AXIS_RZ.
-        // Prefer RX/RY and fall back to Z/RZ when RX/RY are absent, so both kinds work.
         var rawRx = event.getAxisValue(MotionEvent.AXIS_RX)
         var rawRy = event.getAxisValue(MotionEvent.AXIS_RY)
         if (rawRx == 0f && rawRy == 0f) {
@@ -585,7 +773,6 @@ class PhoneControllerActivity : ComponentActivity() {
         updateHatKey(KeyEvent.KEYCODE_DPAD_LEFT, left)
         updateHatKey(KeyEvent.KEYCODE_DPAD_RIGHT, right)
 
-        // Analog triggers -> L2 / R2
         val lTrigger = maxOf(
             event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
             event.getAxisValue(MotionEvent.AXIS_BRAKE),
@@ -597,17 +784,17 @@ class PhoneControllerActivity : ComponentActivity() {
         val l2Now = lTrigger > 0.45f
         if (l2Now != prevL2) {
             prevL2 = l2Now
-            client.sendKey(KeyEvent.KEYCODE_BUTTON_L2, l2Now)
+            PhoneBridgeManager.sendKey(KeyEvent.KEYCODE_BUTTON_L2, l2Now)
         }
         val r2Now = rTrigger > 0.45f
         if (r2Now != prevR2) {
             prevR2 = r2Now
-            client.sendKey(KeyEvent.KEYCODE_BUTTON_R2, r2Now)
+            PhoneBridgeManager.sendKey(KeyEvent.KEYCODE_BUTTON_R2, r2Now)
         }
 
-        client.sendMotion(WifiGamepadServer.MOTION_SOURCE_ANALOG_LEFT, lx, ly)
+        PhoneBridgeManager.sendMotion(WifiGamepadServer.MOTION_SOURCE_ANALOG_LEFT, lx, ly)
         if (rx != 0f || ry != 0f) {
-            client.sendMotion(WifiGamepadServer.MOTION_SOURCE_ANALOG_RIGHT, rx, ry)
+            PhoneBridgeManager.sendMotion(WifiGamepadServer.MOTION_SOURCE_ANALOG_RIGHT, rx, ry)
         }
         return true
     }
@@ -615,58 +802,61 @@ class PhoneControllerActivity : ComponentActivity() {
     private fun updateHatKey(keyCode: Int, pressed: Boolean) {
         if (hatState[keyCode] != pressed) {
             hatState[keyCode] = pressed
-            client.sendKey(keyCode, pressed)
+            PhoneBridgeManager.sendKey(keyCode, pressed)
             if (pressed) {
-                lastPressedLabel = "${ControllerSettingsRepository.formatKeyCodeName(keyCode)} 이동"
+                PhoneBridgeManager.recordPressedLabel(
+                    "${ControllerSettingsRepository.formatKeyCodeName(keyCode)} 이동",
+                )
             }
         }
     }
 
     private fun applyDeadzone(v: Float): Float = if (abs(v) < 0.18f) 0f else v.coerceIn(-1f, 1f)
 
-    private fun normalizeGamepadKeyCode(code: Int, fromController: Boolean): Int? = when (code) {
-        KeyEvent.KEYCODE_DPAD_UP,
-        KeyEvent.KEYCODE_DPAD_DOWN,
-        KeyEvent.KEYCODE_DPAD_LEFT,
-        KeyEvent.KEYCODE_DPAD_RIGHT,
-        KeyEvent.KEYCODE_BUTTON_A,
-        KeyEvent.KEYCODE_BUTTON_B,
-        KeyEvent.KEYCODE_BUTTON_X,
-        KeyEvent.KEYCODE_BUTTON_Y,
-        KeyEvent.KEYCODE_BUTTON_L1,
-        KeyEvent.KEYCODE_BUTTON_R1,
-        KeyEvent.KEYCODE_BUTTON_L2,
-        KeyEvent.KEYCODE_BUTTON_R2,
-        KeyEvent.KEYCODE_BUTTON_SELECT,
-        KeyEvent.KEYCODE_BUTTON_START,
-        KeyEvent.KEYCODE_BUTTON_THUMBL,
-        KeyEvent.KEYCODE_BUTTON_THUMBR -> code
-
-        // Generic HID Bluetooth controllers that report numbered BUTTON_1..BUTTON_10
-        KeyEvent.KEYCODE_BUTTON_1 -> KeyEvent.KEYCODE_BUTTON_A
-        KeyEvent.KEYCODE_BUTTON_2 -> KeyEvent.KEYCODE_BUTTON_B
-        KeyEvent.KEYCODE_BUTTON_3 -> KeyEvent.KEYCODE_BUTTON_X
-        KeyEvent.KEYCODE_BUTTON_4 -> KeyEvent.KEYCODE_BUTTON_Y
-        KeyEvent.KEYCODE_BUTTON_5 -> KeyEvent.KEYCODE_BUTTON_L1
-        KeyEvent.KEYCODE_BUTTON_6 -> KeyEvent.KEYCODE_BUTTON_R1
-        KeyEvent.KEYCODE_BUTTON_7 -> KeyEvent.KEYCODE_BUTTON_L2
-        KeyEvent.KEYCODE_BUTTON_8 -> KeyEvent.KEYCODE_BUTTON_R2
-        KeyEvent.KEYCODE_BUTTON_9 -> KeyEvent.KEYCODE_BUTTON_SELECT
-        KeyEvent.KEYCODE_BUTTON_10 -> KeyEvent.KEYCODE_BUTTON_START
-
-        // Many Bluetooth controllers map Confirm/Enter to DPAD_CENTER or ENTER, and B to BACK on Android
-        KeyEvent.KEYCODE_DPAD_CENTER,
-        KeyEvent.KEYCODE_ENTER -> if (fromController) KeyEvent.KEYCODE_BUTTON_A else null
-        KeyEvent.KEYCODE_BACK -> if (fromController) KeyEvent.KEYCODE_BUTTON_B else null
-        else -> null
-    }
-
     companion object {
-        private const val PREFS_NAME = "sealion_phone_bridge"
-        private const val KEY_LAST_CAR_ADDR = "last_car_addr"
-
         fun createIntent(context: Context): Intent =
             Intent(context, PhoneControllerActivity::class.java)
+    }
+}
+
+@Composable
+private fun BlackScreenLockOverlay(
+    isConnected: Boolean,
+    targetAddress: String,
+    playerPort: Int,
+    pingMs: Int?,
+    onUnlock: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { onUnlock() })
+            }
+            .padding(24.dp),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PhonelinkLock,
+                contentDescription = null,
+                tint = if (isConnected) SuccessMint.copy(alpha = 0.45f) else Color(0xFFFFA726).copy(alpha = 0.45f),
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = if (isConnected) {
+                    "연결됨 (${playerPort + 1}P · ${pingMs ?: "-"}ms · $targetAddress) · 화면 2번 탭하여 해제"
+                } else {
+                    "씨라이언 7 자동 연결 대기 중 · 화면 2번 탭하여 해제"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.28f),
+            )
+        }
     }
 }
 

@@ -6,6 +6,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
+    <!-- Keep smartphone -> BYD Sealion 7 wireless gamepad bridge alive in background -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Trigger Android package installer for OTA updates -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -44,6 +49,23 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:exported="false"
             android:theme="@style/Theme.SealionRetroHub" />
+
+        <service
+            android:name=".data.server.PhoneBridgeService"
+            android:exported="false" />
+
+        <service
+            android:name=".data.controller.GamepadBridgeAccessibilityService"
+            android:exported="false"
+            android:label="@string/accessibility_gamepad_bridge_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/gamepad_accessibility_service" />
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"
