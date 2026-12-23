@@ -51,7 +51,9 @@ class MainActivity : ComponentActivity() {
                     onConnectUsbDevice = viewModel::connectUsbDevice,
                     onDisconnectUsbDevice = viewModel::disconnectUsbDevice,
                     onOpenPhoneControllerMode = {
-                        viewModel.stopWifiGamepadServer()
+                        // IMPORTANT: Never stop the wireless gamepad server here.
+                        // PhoneControllerActivity has to connect TO this server, so stopping it
+                        // right before opening the phone controller screen made pairing impossible.
                         startActivity(PhoneControllerActivity.createIntent(this@MainActivity))
                     },
                     onOpenControllerSettings = viewModel::openControllerDialog,

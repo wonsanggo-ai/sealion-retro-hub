@@ -134,6 +134,27 @@ class PhoneControllerActivity : ComponentActivity() {
                     }
                 }
 
+                // Auto-retry: if the connection drops or the first attempt failed,
+                // keep retrying (re-discovering first) so the phone reconnects on its own
+                // instead of leaving the user stuck at "연결 실패".
+                LaunchedEffect(bridgeState.isConnected) {
+                    if (bridgeState.isConnected) return@LaunchedEffect
+                    while (true) {
+                        kotlinx.coroutines.delay(4000)
+                        if (isEditingAddress || client.state.value.isConnected || client.state.value.isConnecting) {
+                            continue
+                        }
+                        val discovered = client.discoverCarServer()
+                        if (discovered != null) {
+                            carAddressInput = discovered.addressText
+                            saveLastAddress(discovered.addressText)
+                            client.connect(discovered.host, discovered.port)
+                        } else if (carAddressInput.isNotBlank()) {
+                            connectFromAddressText(carAddressInput)
+                        }
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -479,9 +500,24 @@ class PhoneControllerActivity : ComponentActivity() {
     private fun isFromExternalController(device: InputDevice?): Boolean {
         if (device == null || device.isVirtual) return false
         val src = device.sources
-        return (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-            (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
-            (src and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
+        if ((src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD) return true
+        if ((src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) return true
+        if ((src and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD) return true
+
+        // Many Bluetooth controllers (8BitDo, Sony, generic HID pads) enumerate as
+        // SOURCE_KEYBOARD-only on Android. They still expose gamepad buttons via hasKeys(),
+        // so treat those as controllers too - otherwise their key events leak to the phone UI
+        // and the bridge never forwards anything.
+        if (!device.isExternal) return false
+        return device.hasKeys(
+            KeyEvent.KEYCODE_BUTTON_A,
+            KeyEvent.KEYCODE_BUTTON_B,
+            KeyEvent.KEYCODE_BUTTON_X,
+            KeyEvent.KEYCODE_BUTTON_Y,
+            KeyEvent.KEYCODE_BUTTON_START,
+            KeyEvent.KEYCODE_BUTTON_SELECT,
+            KeyEvent.KEYCODE_BUTTON_1,
+        ).any { it }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -527,8 +563,17 @@ class PhoneControllerActivity : ComponentActivity() {
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
         val lx = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_X))
         val ly = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_Y))
-        val rx = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_Z))
-        val ry = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_RZ))
+
+        // Right stick: modern pads report AXIS_RX/AXIS_RY, older ones use AXIS_Z/AXIS_RZ.
+        // Prefer RX/RY and fall back to Z/RZ when RX/RY are absent, so both kinds work.
+        var rawRx = event.getAxisValue(MotionEvent.AXIS_RX)
+        var rawRy = event.getAxisValue(MotionEvent.AXIS_RY)
+        if (rawRx == 0f && rawRy == 0f) {
+            rawRx = event.getAxisValue(MotionEvent.AXIS_Z)
+            rawRy = event.getAxisValue(MotionEvent.AXIS_RZ)
+        }
+        val rx = applyDeadzone(rawRx)
+        val ry = applyDeadzone(rawRy)
 
         val up = hatY < -0.5f || (stickToDpad && ly < -0.45f)
         val down = hatY > 0.5f || (stickToDpad && ly > 0.45f)
@@ -596,6 +641,18 @@ class PhoneControllerActivity : ComponentActivity() {
         KeyEvent.KEYCODE_BUTTON_START,
         KeyEvent.KEYCODE_BUTTON_THUMBL,
         KeyEvent.KEYCODE_BUTTON_THUMBR -> code
+
+        // Generic HID Bluetooth controllers that report numbered BUTTON_1..BUTTON_10
+        KeyEvent.KEYCODE_BUTTON_1 -> KeyEvent.KEYCODE_BUTTON_A
+        KeyEvent.KEYCODE_BUTTON_2 -> KeyEvent.KEYCODE_BUTTON_B
+        KeyEvent.KEYCODE_BUTTON_3 -> KeyEvent.KEYCODE_BUTTON_X
+        KeyEvent.KEYCODE_BUTTON_4 -> KeyEvent.KEYCODE_BUTTON_Y
+        KeyEvent.KEYCODE_BUTTON_5 -> KeyEvent.KEYCODE_BUTTON_L1
+        KeyEvent.KEYCODE_BUTTON_6 -> KeyEvent.KEYCODE_BUTTON_R1
+        KeyEvent.KEYCODE_BUTTON_7 -> KeyEvent.KEYCODE_BUTTON_L2
+        KeyEvent.KEYCODE_BUTTON_8 -> KeyEvent.KEYCODE_BUTTON_R2
+        KeyEvent.KEYCODE_BUTTON_9 -> KeyEvent.KEYCODE_BUTTON_SELECT
+        KeyEvent.KEYCODE_BUTTON_10 -> KeyEvent.KEYCODE_BUTTON_START
 
         // Many Bluetooth controllers map Confirm/Enter to DPAD_CENTER or ENTER, and B to BACK on Android
         KeyEvent.KEYCODE_DPAD_CENTER,

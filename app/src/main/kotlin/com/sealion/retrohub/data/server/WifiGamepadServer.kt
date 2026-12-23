@@ -62,6 +62,8 @@ object WifiGamepadServer {
     private const val MAX_PLAYERS = 4
     const val DISCOVERY_UDP_PORT = 8099
     const val DISCOVERY_PREFIX = "SEALION_RETRO_HUB:"
+    const val DEFAULT_PORT = 8090
+    const val MAX_PORT = 8099
 
     const val MOTION_SOURCE_DPAD = 0
     const val MOTION_SOURCE_ANALOG_LEFT = 1
@@ -162,7 +164,7 @@ object WifiGamepadServer {
     }
 
     private fun bindAvailablePort(): ServerSocket? {
-        for (port in 8090..8099) {
+        for (port in DEFAULT_PORT..MAX_PORT) {
             val socket = runCatching {
                 ServerSocket(port).apply { reuseAddress = true }
             }.getOrNull()

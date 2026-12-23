@@ -305,8 +305,9 @@ private fun WifiBridgeTabContent(
 
                 Text(
                     text = "1. 스마트폰 핫스팟에 씨라이언 Wi-Fi 연결 (또는 같은 Wi-Fi)\n" +
-                        "2. 스마트폰 카메라로 QR 스캔 → 브라우저 열기\n" +
-                        "3. 스마트폰에 기존 블루투스 패드를 연결하면 자동 중계! (패드 없이 터치도 가능, 최대 4P)",
+                        "2. 스마트폰 카메라로 QR 스캔 → 브라우저 열기 (터치 패드로 바로 조작 가능)\n" +
+                        "3. 블루투스 패드를 쓰려면 브라우저 대신 위 초록색 [패드 모드 열기]를 누르세요!\n" +
+                        "   ※ 브라우저(HTTP)에서는 크롬 보안정책 때문에 블루투스 패드가 잡히지 않습니다.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
