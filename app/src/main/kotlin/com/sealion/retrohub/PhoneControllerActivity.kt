@@ -1,6 +1,7 @@
 package com.sealion.retrohub
 
 import android.Manifest
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhonelinkLock
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.CircularProgressIndicator
@@ -122,6 +124,20 @@ class PhoneControllerActivity : ComponentActivity() {
         PhoneBridgeService.start(this)
     }
 
+    private val qrScannerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val qrPayload = result.data?.getStringExtra(QrScannerActivity.EXTRA_QR_CONTENT).orEmpty()
+            if (qrPayload.isNotBlank()) {
+                PhoneBridgeManager.isEditingAddress = false
+                PhoneBridgeManager.connectFromQrPayload(qrPayload) { resolved ->
+                    runOnUiThread { carAddressInput = resolved }
+                }
+            }
+        }
+    }
+
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = refreshPads()
         override fun onInputDeviceRemoved(deviceId: Int) = refreshPads()
@@ -137,6 +153,9 @@ class PhoneControllerActivity : ComponentActivity() {
 
         PhoneBridgeManager.init(this)
         carAddressInput = PhoneBridgeManager.sessionState.value.savedCarAddress
+
+        // If launched via sealionhub://pair?... QR deep link, pair immediately!
+        val launchedWithDeepLink = handlePairingDeepLink(intent)
 
         inputManager = getSystemService(Context.INPUT_SERVICE) as? InputManager
         refreshPads()
@@ -154,9 +173,11 @@ class PhoneControllerActivity : ComponentActivity() {
                     }
                 }
 
-                // Start persistent auto-discovery + auto-reconnect on open
+                // Start persistent auto-discovery + auto-reconnect on open (unless deep link already triggered connect)
                 LaunchedEffect(Unit) {
-                    PhoneBridgeManager.startAutoDiscoveryAndConnect()
+                    if (!launchedWithDeepLink) {
+                        PhoneBridgeManager.startAutoDiscoveryAndConnect()
+                    }
                 }
 
                 if (isBlackScreenMode) {
@@ -202,13 +223,13 @@ class PhoneControllerActivity : ComponentActivity() {
                                 }
                                 Column {
                                     Text(
-                                        text = "스마트폰 네이티브 패드 모드",
+                                        text = "📱 스마트폰 발신 모드 (컨트롤러 중계)",
                                         style = MaterialTheme.typography.titleLarge,
                                         color = TextPrimary,
                                         fontWeight = FontWeight.Bold,
                                     )
                                     Text(
-                                        text = "8BitDo · M9-HD → 씨라이언 7 자동 페어링 중계",
+                                        text = "차량 [수신 모드] QR 스캔 → 8BitDo·M9-HD 즉시 연결",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = TextSecondary,
                                     )
@@ -302,6 +323,18 @@ class PhoneControllerActivity : ComponentActivity() {
                                         )
                                     }
                                 }
+
+                                // Primary one-tap QR Scanner button (most reliable pairing method!)
+                                ActionChipButton(
+                                    label = "📷 씨라이언 7 QR 스캔해서 바로 연결 (추천)",
+                                    icon = Icons.Rounded.QrCodeScanner,
+                                    accent = SuccessMint,
+                                    onClick = {
+                                        PhoneBridgeManager.isEditingAddress = false
+                                        qrScannerLauncher.launch(QrScannerActivity.createIntent(this@PhoneControllerActivity))
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
 
                                 // Car IP + Auto-discover + Connect
                                 OutlinedTextField(
@@ -637,6 +670,25 @@ class PhoneControllerActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePairingDeepLink(intent)
+    }
+
+    private fun handlePairingDeepLink(intent: Intent?): Boolean {
+        val data = intent?.data ?: return false
+        if (data.scheme.equals("sealionhub", ignoreCase = true) &&
+            data.host.equals("pair", ignoreCase = true)
+        ) {
+            PhoneBridgeManager.isEditingAddress = false
+            return PhoneBridgeManager.connectFromQrPayload(data.toString()) { resolved ->
+                runOnUiThread { carAddressInput = resolved }
+            }
+        }
+        return false
     }
 
     override fun onResume() {

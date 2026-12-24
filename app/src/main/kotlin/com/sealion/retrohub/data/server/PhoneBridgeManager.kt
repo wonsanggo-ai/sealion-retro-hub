@@ -1,10 +1,14 @@
 package com.sealion.retrohub.data.server
 
 import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -141,6 +145,95 @@ object PhoneBridgeManager {
             client.connect(host, port)
         }
         ensureAutoReconnectLoop()
+    }
+
+    /**
+     * Parses a QR code payload (sealionhub://pair?host=...&port=...&ips=... OR http://ip:port OR ip:port),
+     * tests all candidate IPs in parallel if multiple are provided, and connects immediately.
+     */
+    fun connectFromQrPayload(
+        rawPayload: String,
+        onResolvedAddress: ((String) -> Unit)? = null,
+    ): Boolean {
+        val candidates = parseQrCandidates(rawPayload)
+        if (candidates.isEmpty()) return false
+
+        ensureAutoReconnectLoop()
+        managerScope.launch {
+            val chosen = if (candidates.size == 1) {
+                candidates.first()
+            } else {
+                findFirstReachableCandidate(candidates) ?: candidates.first()
+            }
+            val addrText = "${chosen.first}:${chosen.second}"
+            saveCarAddress(addrText)
+            onResolvedAddress?.invoke(addrText)
+            client.connect(chosen.first, chosen.second)
+        }
+        return true
+    }
+
+    private fun parseQrCandidates(raw: String): List<Pair<String, Int>> {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return emptyList()
+
+        val result = linkedSetOf<Pair<String, Int>>()
+
+        if (trimmed.startsWith("sealionhub://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            runCatching {
+                val uri = Uri.parse(trimmed)
+                val queryPort = uri.getQueryParameter("port")?.toIntOrNull()
+                val uriPort = if (uri.port > 0) uri.port else null
+                val port = (queryPort ?: uriPort ?: WifiGamepadServer.DEFAULT_PORT).coerceIn(1, 65535)
+
+                val primaryHost = uri.getQueryParameter("host")?.trim()
+                    ?: uri.host?.takeIf { !it.equals("pair", ignoreCase = true) }?.trim()
+                if (!primaryHost.isNullOrBlank()) {
+                    result += primaryHost to port
+                }
+
+                uri.getQueryParameter("ips")
+                    ?.split(",")
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotBlank() }
+                    ?.forEach { ip ->
+                        result += ip to port
+                    }
+            }
+        } else {
+            val cleaned = trimmed.substringBefore("/")
+            val parts = cleaned.split(":")
+            val host = parts.getOrNull(0)?.trim().orEmpty()
+            val port = (parts.getOrNull(1)?.toIntOrNull() ?: WifiGamepadServer.DEFAULT_PORT).coerceIn(1, 65535)
+            if (host.isNotBlank()) {
+                result += host to port
+            }
+        }
+
+        return result.toList()
+    }
+
+    private suspend fun findFirstReachableCandidate(
+        candidates: List<Pair<String, Int>>,
+    ): Pair<String, Int>? = coroutineScope {
+        val winner = CompletableDeferred<Pair<String, Int>?>()
+        val jobs = candidates.map { pair ->
+            launch(Dispatchers.IO) {
+                if (client.probePingEndpoint(pair.first, pair.second)) {
+                    winner.complete(pair)
+                }
+            }
+        }
+        launch {
+            jobs.forEach { it.join() }
+            winner.complete(null)
+        }
+        val res = winner.await()
+        coroutineContext.cancelChildren()
+        res
     }
 
     fun ensureAutoReconnectLoop() {

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PhonelinkSetup
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Usb
@@ -193,7 +194,31 @@ private fun WifiBridgeTabContent(
     onStop: () -> Unit,
     onOpenPhoneControllerMode: (() -> Unit)? = null,
 ) {
+    var useAppPairingQr by remember { mutableStateOf(true) }
     val primaryUrl = serverState.urls.firstOrNull().orEmpty()
+    val allHosts = serverState.urls.mapNotNull { url ->
+        url.removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore("/")
+            .substringBefore(":")
+            .takeIf { it.isNotBlank() }
+    }.distinct()
+    val primaryHost = allHosts.firstOrNull().orEmpty()
+    val appPairingQrContent = if (primaryHost.isNotBlank() && serverState.port > 0) {
+        buildString {
+            append("sealionhub://pair?host=")
+            append(primaryHost)
+            append("&port=")
+            append(serverState.port)
+            if (allHosts.size > 1) {
+                append("&ips=")
+                append(allHosts.joinToString(","))
+            }
+        }
+    } else {
+        primaryUrl
+    }
+    val activeQrContent = if (useAppPairingQr) appPairingQrContent else primaryUrl
 
     if (onOpenPhoneControllerMode != null) {
         Surface(
@@ -213,21 +238,21 @@ private fun WifiBridgeTabContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "📱 이 기기(스마트폰)를 씨라이언 7 무선 패드로 쓰기 (추천!)",
+                        text = "📱 [발신 모드] 스마트폰에서 여기를 누르세요 (QR 스캔 연결)",
                         style = MaterialTheme.typography.titleMedium,
                         color = SuccessMint,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "스마트폰에 같은 앱을 설치해 여기를 누르면, 폰에 페어링된 블루투스 패드 입력을 크롬 제한 없이 차량으로 직결 중계합니다.",
+                        text = "스마트폰에 연결된 블루투스 패드(8BitDo·M9-HD)를 씨라이언 7로 보냅니다. 발신 모드에서 차량 QR을 스캔하면 즉시 페어링됩니다.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary,
                     )
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 DialogPillButton(
-                    label = "패드 모드 열기",
-                    icon = Icons.Rounded.SportsEsports,
+                    label = "발신 모드 열기",
+                    icon = Icons.Rounded.QrCodeScanner,
                     onClick = onOpenPhoneControllerMode,
                 )
             }
@@ -263,11 +288,22 @@ private fun WifiBridgeTabContent(
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (serverState.isRunning && primaryUrl.isNotBlank()) {
-                QrCodeImage(
-                    content = primaryUrl,
-                    size = 180.dp,
-                )
+            if (serverState.isRunning && activeQrContent.isNotBlank()) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QrCodeImage(
+                        content = activeQrContent,
+                        size = 186.dp,
+                    )
+                    Text(
+                        text = if (useAppPairingQr) "앱 전용 페어링 QR" else "웹 터치패드 QR",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (useAppPairingQr) SuccessMint else PrimaryCyan,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
 
             Column(
@@ -280,23 +316,66 @@ private fun WifiBridgeTabContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (serverState.isRunning) "무선 패드 서버 실행 중 (닫아도 유지됨)" else "무선 패드 서버 꺼짐",
+                        text = if (serverState.isRunning) {
+                            "🚗 [수신 모드] 씨라이언 7 대기 중 (닫아도 유지)"
+                        } else {
+                            "🚗 [수신 모드] 서버 꺼짐"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = if (serverState.isRunning) SuccessMint else TextSecondary,
                         fontWeight = FontWeight.Bold,
                     )
                     DialogPillButton(
-                        label = if (serverState.isRunning) "서버 중지" else "서버 시작",
+                        label = if (serverState.isRunning) "수신 중지" else "수신 시작",
                         icon = Icons.Rounded.PhonelinkSetup,
                         onClick = if (serverState.isRunning) onStop else onStart,
                     )
+                }
+
+                // Toggle between App QR (direct PhoneControllerActivity pairing) and Web Touchpad QR
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        color = if (useAppPairingQr) SuccessMint.copy(alpha = 0.22f) else SurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (useAppPairingQr) SuccessMint else SurfaceBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { useAppPairingQr = true },
+                    ) {
+                        Text(
+                            text = "앱 QR (블루투스 패드)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (useAppPairingQr) SuccessMint else TextSecondary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+                    Surface(
+                        color = if (!useAppPairingQr) FocusCyanSoft else SurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (!useAppPairingQr) PrimaryCyan else SurfaceBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { useAppPairingQr = false },
+                    ) {
+                        Text(
+                            text = "웹 QR (브라우저 터치)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (!useAppPairingQr) PrimaryCyan else TextSecondary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
                 }
 
                 if (serverState.isRunning) {
                     serverState.urls.forEach { url ->
                         Text(
                             text = url,
-                            fontSize = 24.sp,
+                            fontSize = 22.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = FocusCyan,
                         )
@@ -304,10 +383,9 @@ private fun WifiBridgeTabContent(
                 }
 
                 Text(
-                    text = "1. 스마트폰 핫스팟에 씨라이언 Wi-Fi 연결 (또는 같은 Wi-Fi)\n" +
-                        "2. 스마트폰 카메라로 QR 스캔 → 브라우저 열기 (터치 패드로 바로 조작 가능)\n" +
-                        "3. 블루투스 패드를 쓰려면 브라우저 대신 위 초록색 [패드 모드 열기]를 누르세요!\n" +
-                        "   ※ 브라우저(HTTP)에서는 크롬 보안정책 때문에 블루투스 패드가 잡히지 않습니다.",
+                    text = "1. 씨라이언 7은 이 [수신 모드] 화면에 QR 코드를 띄워둡니다.\n" +
+                        "2. 스마트폰(또는 공폰)에서 위 초록색 [발신 모드 열기] → [QR 스캔 연결]로 비추면 IP 입력 없이 즉시 페어링됩니다.\n" +
+                        "3. 폰 기본 카메라로 '앱 QR'을 스캔해도 앱 발신 모드가 바로 열리며 연결됩니다.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
