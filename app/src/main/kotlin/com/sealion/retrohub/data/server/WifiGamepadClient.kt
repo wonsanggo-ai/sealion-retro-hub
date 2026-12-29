@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -32,9 +34,11 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
+import java.util.Locale
 
 data class DiscoveredCarServer(
     val host: String,
@@ -50,6 +54,8 @@ data class PhoneBridgeClientState(
     val targetAddress: String = "",
     val playerPort: Int = 0,
     val pingMs: Int? = null,
+    /** True while inputs travel over the loss-tolerant UDP fast path instead of the WebSocket. */
+    val isUdpActive: Boolean = false,
     val statusMessage: String = "씨라이언 7을 찾는 중...",
 )
 
@@ -79,6 +85,30 @@ class WifiGamepadClient {
 
     @Volatile
     private var currentPadName: String = "Android 블루투스 패드"
+
+    /** Ordered outbox: one consumer writes frames so DOWN/UP can never overtake each other. */
+    @Volatile
+    private var frameQueue: Channel<String>? = null
+
+    // --- Controller state mirrored locally so every UDP datagram can carry all of it ---
+    private val inputLock = Any()
+    private val pressedKeys = LinkedHashSet<Int>()
+    private val axes = FloatArray(GamepadUdpProtocol.AXIS_COUNT)
+    private var udpSeq = 0
+
+    @Volatile
+    private var udpSocket: DatagramSocket? = null
+
+    @Volatile
+    private var udpSignal: Channel<Unit>? = null
+
+    @Volatile
+    private var lastUdpAckAtNanos: Long = 0L
+
+    private fun isUdpLive(): Boolean {
+        val last = lastUdpAckAtNanos
+        return udpSocket != null && last != 0L && System.nanoTime() - last < UDP_ACK_TIMEOUT_NANOS
+    }
 
     fun setPlayerPort(port: Int) {
         val clamped = port.coerceIn(0, 3)
@@ -120,7 +150,9 @@ class WifiGamepadClient {
                 val sock = Socket()
                 sock.connect(InetSocketAddress(cleanHost, cleanPort), 4000)
                 sock.tcpNoDelay = true
-                sock.soTimeout = 0
+                // The car answers our 2.5s pings; silence this long means the link is dead, so
+                // fail fast and let auto-reconnect take over instead of hanging on a zombie socket.
+                sock.soTimeout = WS_READ_TIMEOUT_MS
                 socket = sock
 
                 val input = BufferedInputStream(sock.getInputStream(), 16 * 1024)
@@ -128,6 +160,12 @@ class WifiGamepadClient {
                 outputStream = output
 
                 performClientHandshake(cleanHost, cleanPort, input, output)
+
+                val queue = Channel<String>(Channel.UNLIMITED)
+                frameQueue = queue
+                launch {
+                    for (frame in queue) sendTextFrameInternal(frame)
+                }
 
                 _state.update {
                     it.copy(
@@ -149,7 +187,18 @@ class WifiGamepadClient {
                 }
 
                 // Read loop
-                readServerFrames(input)
+                readServerFrames(input) { clientId, token ->
+                    startUdpFastPath(this, sock, cleanHost, cleanPort, clientId, token)
+                }
+            } catch (_: SocketTimeoutException) {
+                _state.update {
+                    it.copy(
+                        isConnected = false,
+                        isConnecting = false,
+                        pingMs = null,
+                        statusMessage = "연결이 끊겼습니다. 다시 연결하는 중...",
+                    )
+                }
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -163,7 +212,8 @@ class WifiGamepadClient {
                 runCatching { socket?.close() }
                 socket = null
                 outputStream = null
-                _state.update { it.copy(isConnected = false, isConnecting = false) }
+                closeFastPath()
+                _state.update { it.copy(isConnected = false, isConnecting = false, isUdpActive = false) }
             }
         }
     }
@@ -172,6 +222,7 @@ class WifiGamepadClient {
         runCatching { socket?.close() }
         socket = null
         outputStream = null
+        closeFastPath()
         scope?.cancel()
         scope = null
         sendScope = null
@@ -180,28 +231,154 @@ class WifiGamepadClient {
                 isConnected = false,
                 isConnecting = false,
                 pingMs = null,
+                isUdpActive = false,
             )
         }
     }
+
+    private fun closeFastPath() {
+        frameQueue?.close()
+        frameQueue = null
+        udpSignal?.close()
+        udpSignal = null
+        runCatching { udpSocket?.close() }
+        udpSocket = null
+        lastUdpAckAtNanos = 0L
+    }
+
+    /**
+     * Starts streaming full-state snapshots to the car over UDP. Until the car acknowledges
+     * them (and again whenever acks stop), inputs keep flowing over the WebSocket, so a network
+     * that drops UDP just behaves like before.
+     */
+    private fun startUdpFastPath(
+        scope: CoroutineScope,
+        sock: Socket,
+        host: String,
+        port: Int,
+        clientId: Int,
+        token: Int,
+    ) {
+        if (udpSocket != null) return
+        val udp = runCatching {
+            DatagramSocket().apply {
+                connect(InetSocketAddress(host, port))
+                soTimeout = 1000
+            }
+        }.getOrNull() ?: return
+        val signal = Channel<Unit>(Channel.CONFLATED)
+        udpSocket = udp
+        udpSignal = signal
+
+        // Ack reader
+        scope.launch {
+            val buffer = ByteArray(16)
+            val packet = DatagramPacket(buffer, buffer.size)
+            while (isActive && !udp.isClosed) {
+                packet.length = buffer.size
+                val received = try {
+                    udp.receive(packet)
+                    true
+                } catch (_: SocketTimeoutException) {
+                    false
+                } catch (_: Exception) {
+                    if (udp.isClosed) break
+                    delay(200) // e.g. ICMP port-unreachable from an older car app
+                    false
+                }
+                if (received && GamepadUdpProtocol.decodeAck(buffer, packet.length) != null) {
+                    lastUdpAckAtNanos = System.nanoTime()
+                }
+            }
+        }
+
+        // Snapshot sender: immediately on every change, twice more shortly after (covers a lost
+        // datagram), then a slow heartbeat that doubles as the car-side liveness signal.
+        scope.launch {
+            var burst = 0
+            var wasLive = false
+            while (isActive && !udp.isClosed && !sock.isClosed) {
+                val interval = when {
+                    burst > 0 -> UDP_BURST_INTERVAL_MS
+                    synchronized(inputLock) { pressedKeys.isNotEmpty() || axes.any { it != 0f } } ->
+                        UDP_HELD_INTERVAL_MS
+                    else -> UDP_IDLE_INTERVAL_MS
+                }
+                val changed = withTimeoutOrNull(interval) { signal.receiveCatching().isSuccess }
+                if (changed == false) break // channel closed
+                if (changed == true) burst = UDP_BURST_REPEATS else if (burst > 0) burst--
+
+                val payload = synchronized(inputLock) {
+                    udpSeq++
+                    GamepadUdpProtocol.encodeSnapshot(
+                        GamepadSnapshot(
+                            clientId = clientId,
+                            token = token,
+                            seq = udpSeq,
+                            playerPort = currentPlayerPort,
+                            pressedKeys = pressedKeys.toIntArray(),
+                            axes = axes.copyOf(),
+                        ),
+                    )
+                }
+                runCatching { udp.send(DatagramPacket(payload, payload.size)) }
+
+                val live = isUdpLive()
+                if (live != wasLive) {
+                    wasLive = live
+                    _state.update { it.copy(isUdpActive = live) }
+                    if (!live) resendStateOverWebSocket()
+                }
+            }
+        }
+    }
+
+    /** UDP stopped being acknowledged: the car has released our keys, so re-assert them reliably. */
+    private fun resendStateOverWebSocket() {
+        val port = currentPlayerPort
+        val (keys, axesCopy) = synchronized(inputLock) { pressedKeys.toList() to axes.copyOf() }
+        keys.forEach { sendTextFrame("K:$port:$it:0") }
+        for (source in 0 until GamepadUdpProtocol.MOTION_SOURCES) {
+            sendTextFrame(motionFrame(port, source, axesCopy[source * 2], axesCopy[source * 2 + 1]))
+        }
+    }
+
+    private fun motionFrame(port: Int, source: Int, x: Float, y: Float): String =
+        "M:$port:$source:${"%.3f".format(Locale.US, x)}:${"%.3f".format(Locale.US, y)}"
 
     fun sendHello() {
         sendTextFrame("H:$currentPlayerPort:1:$currentPadName")
     }
 
     fun sendKey(keyCode: Int, isDown: Boolean) {
-        sendTextFrame("K:$currentPlayerPort:$keyCode:${if (isDown) 0 else 1}")
+        synchronized(inputLock) {
+            if (isDown) {
+                if (pressedKeys.size < GamepadUdpProtocol.MAX_KEYS) pressedKeys.add(keyCode)
+            } else {
+                pressedKeys.remove(keyCode)
+            }
+        }
+        udpSignal?.trySend(Unit)
+        if (!isUdpLive()) {
+            sendTextFrame("K:$currentPlayerPort:$keyCode:${if (isDown) 0 else 1}")
+        }
     }
 
     fun sendMotion(source: Int, x: Float, y: Float) {
-        val msg = "M:$currentPlayerPort:$source:${"%.3f".format(x)}:${"%.3f".format(y)}"
-        sendTextFrame(msg)
+        if (source in 0 until GamepadUdpProtocol.MOTION_SOURCES) {
+            synchronized(inputLock) {
+                axes[source * 2] = x.coerceIn(-1f, 1f)
+                axes[source * 2 + 1] = y.coerceIn(-1f, 1f)
+            }
+            udpSignal?.trySend(Unit)
+        }
+        if (!isUdpLive()) {
+            sendTextFrame(motionFrame(currentPlayerPort, source, x, y))
+        }
     }
 
     private fun sendTextFrame(text: String) {
-        val targetScope = sendScope ?: return
-        targetScope.launch {
-            sendTextFrameInternal(text)
-        }
+        frameQueue?.trySend(text)
     }
 
     private fun sendTextFrameInternal(text: String) {
@@ -264,7 +441,7 @@ class WifiGamepadClient {
         }
     }
 
-    private fun readServerFrames(input: InputStream) {
+    private fun readServerFrames(input: InputStream, onUdpOffer: (clientId: Int, token: Int) -> Unit) {
         while (true) {
             val b0 = input.read()
             if (b0 == -1) break
@@ -305,6 +482,12 @@ class WifiGamepadClient {
                         currentPlayerPort = assigned.coerceIn(0, 3)
                         _state.update { it.copy(playerPort = currentPlayerPort) }
                     }
+                } else if (msg.startsWith("U:")) {
+                    // U:<clientId>:<token> — the car offers its UDP fast path
+                    val parts = msg.split(":")
+                    val clientId = parts.getOrNull(1)?.toIntOrNull()
+                    val token = parts.getOrNull(2)?.toIntOrNull()
+                    if (clientId != null && token != null) onUdpOffer(clientId, token)
                 }
             }
         }
@@ -604,6 +787,13 @@ class WifiGamepadClient {
     }
 
     companion object {
+        private const val WS_READ_TIMEOUT_MS = 8_000
+        private const val UDP_ACK_TIMEOUT_NANOS = 2_500_000_000L
+        private const val UDP_BURST_REPEATS = 2
+        private const val UDP_BURST_INTERVAL_MS = 12L
+        private const val UDP_HELD_INTERVAL_MS = 100L
+        private const val UDP_IDLE_INTERVAL_MS = 500L
+
         /** Matches WifiGamepadServer.bindAvailablePort(), which scans 8090..8099. */
         val SERVER_PORT_RANGE = (WifiGamepadServer.DEFAULT_PORT..WifiGamepadServer.MAX_PORT)
     }

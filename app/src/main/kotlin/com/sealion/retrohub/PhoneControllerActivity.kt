@@ -316,7 +316,11 @@ class PhoneControllerActivity : ComponentActivity() {
                                         )
                                     } else if (bridgeState.pingMs != null) {
                                         Text(
-                                            text = "${bridgeState.pingMs}ms",
+                                            text = if (bridgeState.isUdpActive) {
+                                                "${bridgeState.pingMs}ms · UDP 고속"
+                                            } else {
+                                                "${bridgeState.pingMs}ms"
+                                            },
                                             style = MaterialTheme.typography.labelLarge,
                                             color = PrimaryCyan,
                                             fontWeight = FontWeight.Bold,
