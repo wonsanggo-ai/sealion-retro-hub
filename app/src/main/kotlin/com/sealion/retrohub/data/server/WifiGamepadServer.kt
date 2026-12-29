@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +28,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -67,6 +69,10 @@ object WifiGamepadServer {
     const val DEFAULT_PORT = 8090
     const val MAX_PORT = 8099
 
+    private const val WS_IDLE_TIMEOUT_MS = 20_000
+    private const val UDP_WATCHDOG_INTERVAL_MS = 500L
+    private const val UDP_SILENCE_TIMEOUT_NANOS = 1_500_000_000L
+
     const val MOTION_SOURCE_DPAD = 0
     const val MOTION_SOURCE_ANALOG_LEFT = 1
     const val MOTION_SOURCE_ANALOG_RIGHT = 2
@@ -85,6 +91,19 @@ object WifiGamepadServer {
     private val clientIdCounter = AtomicInteger(1)
     private val clients = ConcurrentHashMap<Int, RemoteGamepadClient>()
     private val clientSockets = ConcurrentHashMap<Int, Socket>()
+
+    /** Per-client input state shared by the WebSocket path and the low-latency UDP path. */
+    private class ClientInput(val state: RemoteInputState, val token: Int) {
+        @Volatile
+        var udpActive: Boolean = false
+
+        @Volatile
+        var lastUdpAtNanos: Long = 0L
+    }
+
+    private val clientInputs = ConcurrentHashMap<Int, ClientInput>()
+    private val tokenRandom = SecureRandom()
+    private var udpInputSocket: DatagramSocket? = null
 
     @Synchronized
     fun start(): Result<WifiGamepadServerState> {
@@ -126,6 +145,8 @@ object WifiGamepadServer {
                 }
             }
         }
+
+        startUdpInput(serverScope, port)
 
         beaconJob = serverScope.launch {
             val payload = "$DISCOVERY_PREFIX$port".toByteArray(StandardCharsets.UTF_8)
@@ -194,10 +215,59 @@ object WifiGamepadServer {
         beaconJob = null
         scope?.cancel()
         scope = null
+        runCatching { udpInputSocket?.close() }
+        udpInputSocket = null
         clientSockets.values.forEach { runCatching { it.close() } }
         clientSockets.clear()
+        clientInputs.values.forEach { it.state.releaseAll() }
+        clientInputs.clear()
         clients.clear()
         _state.value = WifiGamepadServerState()
+    }
+
+    /**
+     * Low-latency input channel: the phone app sends full-state snapshots to the UDP port with
+     * the same number as the TCP server port. Optional — when the bind fails, clients simply
+     * keep using the WebSocket.
+     */
+    private fun startUdpInput(serverScope: CoroutineScope, port: Int) {
+        val udp = runCatching { DatagramSocket(port) }.getOrNull() ?: return
+        udpInputSocket = udp
+
+        serverScope.launch {
+            val buffer = ByteArray(256)
+            val packet = DatagramPacket(buffer, buffer.size)
+            while (isActive && !udp.isClosed) {
+                packet.length = buffer.size
+                if (runCatching { udp.receive(packet) }.isFailure) {
+                    if (udp.isClosed) break else continue
+                }
+                val snapshot = GamepadUdpProtocol.decodeSnapshot(buffer, packet.length) ?: continue
+                val input = clientInputs[snapshot.clientId] ?: continue
+                if (input.token != snapshot.token) continue
+
+                input.lastUdpAtNanos = System.nanoTime()
+                input.udpActive = true
+                input.state.applySnapshot(snapshot)
+
+                val ack = GamepadUdpProtocol.encodeAck(snapshot.seq)
+                runCatching { udp.send(DatagramPacket(ack, ack.size, packet.address, packet.port)) }
+            }
+        }
+
+        // Watchdog: a phone that was streaming over UDP and went silent has lost its link.
+        serverScope.launch {
+            while (isActive && !udp.isClosed) {
+                delay(UDP_WATCHDOG_INTERVAL_MS)
+                val now = System.nanoTime()
+                clientInputs.values.forEach { input ->
+                    if (input.udpActive && now - input.lastUdpAtNanos > UDP_SILENCE_TIMEOUT_NANOS) {
+                        input.udpActive = false
+                        input.state.releaseAll()
+                    }
+                }
+            }
+        }
     }
 
     private fun bindAvailablePort(): ServerSocket? {
@@ -243,7 +313,8 @@ object WifiGamepadServer {
                     return
                 }
                 performWebSocketHandshake(output, wsKey)
-                socket.soTimeout = 0 // Keep open indefinitely for live controller session
+                // Controllers ping every 2.5s; a silent socket means the phone dropped off Wi-Fi.
+                socket.soTimeout = WS_IDLE_TIMEOUT_MS
 
                 val clientId = clientIdCounter.getAndIncrement()
                 registeredClientId = clientId
@@ -256,10 +327,26 @@ object WifiGamepadServer {
                 )
                 clients[clientId] = initialClient
                 clientSockets[clientId] = socket
+                val token = tokenRandom.nextInt()
+                clientInputs[clientId] = ClientInput(
+                    state = RemoteInputState(
+                        emitKey = { port, keyCode, action ->
+                            inputListener?.onRemoteKeyEvent(port, keyCode, action)
+                        },
+                        emitMotion = { port, source, x, y ->
+                            inputListener?.onRemoteMotionEvent(port, source, x, y)
+                        },
+                    ),
+                    token = token,
+                )
                 publishClients()
 
                 // Notify client of its auto-assigned port
                 sendWsTextFrame(output, "A:$assignedPort")
+                // Offer the UDP fast path (ignored by browsers and older phone app versions)
+                if (udpInputSocket != null) {
+                    sendWsTextFrame(output, "U:$clientId:$token")
+                }
 
                 runWebSocketLoop(clientId, input, output)
             } else if (method == "GET" && path == "/ping") {
@@ -285,6 +372,8 @@ object WifiGamepadServer {
             // Client disconnected or network reset
         } finally {
             if (registeredClientId != null) {
+                // Never leave a button held down after the phone disconnects
+                clientInputs.remove(registeredClientId)?.state?.releaseAll()
                 clients.remove(registeredClientId)
                 clientSockets.remove(registeredClientId)
                 publishClients()
@@ -401,8 +490,13 @@ object WifiGamepadServer {
                     .coerceIn(0, MAX_PLAYERS - 1)
                 val keyCode = parts.getOrNull(2)?.toIntOrNull() ?: return
                 val action = parts.getOrNull(3)?.toIntOrNull() ?: return
-                val androidAction = if (action == 0) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
-                inputListener?.onRemoteKeyEvent(port, keyCode, androidAction)
+                val input = clientInputs[clientId]
+                if (input != null) {
+                    input.state.applyKey(port, keyCode, isDown = action == 0)
+                } else {
+                    val androidAction = if (action == 0) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+                    inputListener?.onRemoteKeyEvent(port, keyCode, androidAction)
+                }
             }
 
             // M:<port>:<source>:<x>:<y>
@@ -412,7 +506,12 @@ object WifiGamepadServer {
                 val source = parts.getOrNull(2)?.toIntOrNull() ?: return
                 val x = parts.getOrNull(3)?.toFloatOrNull()?.coerceIn(-1f, 1f) ?: return
                 val y = parts.getOrNull(4)?.toFloatOrNull()?.coerceIn(-1f, 1f) ?: return
-                inputListener?.onRemoteMotionEvent(port, source, x, y)
+                val input = clientInputs[clientId]
+                if (input != null) {
+                    input.state.applyMotion(port, source, x, y)
+                } else {
+                    inputListener?.onRemoteMotionEvent(port, source, x, y)
+                }
             }
         }
     }
