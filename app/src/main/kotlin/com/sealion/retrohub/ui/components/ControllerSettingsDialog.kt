@@ -220,7 +220,12 @@ fun ControllerSettingsDialog(
 
                 HorizontalDivider(color = SurfaceBorder)
 
-                // Section 2: Joypad Key Mapping
+                // Section 2: Direct Bluetooth pairing with the head unit (no phone bridge needed)
+                BluetoothPairingSection()
+
+                HorizontalDivider(color = SurfaceBorder)
+
+                // Section 3: Joypad Key Mapping
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -393,7 +398,7 @@ private fun KeyMappingRowItem(
 }
 
 @Composable
-private fun SmallControllerButton(
+internal fun SmallControllerButton(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
